@@ -606,7 +606,7 @@ func _draw_vault() -> void:
 		draw_rect(Rect2(cr.position + Vector2(0, 2), Vector2(2, ch - 2)), rc.darkened(0.25))
 		var ic := Art.weapon_icon(wd["cat"], rk)
 		draw_texture_rect(ic, Rect2(cr.position + Vector2(cw * 0.5 - 13, 1), Vector2(26, 26)), false)
-		_draw_rune_marks(cr.position + Vector2(7, 8), wd.get("runes", []))
+		_draw_rune_marks(cr.position + Vector2(6.5, 7.0), wd.get("runes", []))
 		_txt_c(cr.position.x + cw * 0.5, cr.position.y + 36, wd["n"], 9, Cfg.PAL["cream"], cw)
 		_txt_c(cr.position.x + cw * 0.5, cr.position.y + 45, "%s·伤%d" % [Cfg.RARITY[rk], wd["dmg"]], 7, rc.lightened(0.35), cw)
 		hot.append({"r": cr, "k": "wep", "uid": wd["uid"]})
@@ -869,16 +869,20 @@ func _draw_txt(pos: Vector2, s: String, al: int, w: float, size: int, col: Color
 
 # ================= 逻辑 =================
 func _draw_rune_marks(o: Vector2, runes: Array) -> void:
-	# 符文印记：竖排 3 个圈（空圈 = 未镶嵌）
+	# 符文印记：竖排 3 个圈，圈内画该符文自己的图标；空圈 = 未镶嵌
 	for i in 3:
-		var p := o + Vector2(0, i * 9.0)
-		draw_circle(p, 4.4, Color(0.09, 0.05, 0.13, 0.55))
+		var p := o + Vector2(0, i * 10.5)
 		if i < runes.size():
-			var c: Color = Cfg.PAL[Cfg.RING_COL[int((runes[i] as Dictionary)["ring"])]]
-			draw_arc(p, 3.5, 0.0, TAU, 16, c, 2.0, true)
-			draw_circle(p, 1.3, c)
+			var rd: Dictionary = runes[i]
+			var ri: int = int(rd["ring"])
+			var c: Color = Cfg.PAL[Cfg.RING_COL[ri]]
+			draw_circle(p, 5.0, c.darkened(0.62))
+			draw_arc(p, 4.8, 0.0, TAU, 18, c.darkened(0.15), 1.3, true)
+			var gm := Art.card_glyph(String(rd.get("g", "sword")))
+			draw_texture_rect(gm, Rect2(p - Vector2(3.9, 3.9), Vector2(7.8, 7.8)), false)
 		else:
-			draw_arc(p, 3.4, 0.0, TAU, 16, Color(0.62, 0.56, 0.72, 0.55), 1.0, true)
+			draw_circle(p, 5.0, Color(0.09, 0.05, 0.13, 0.45))
+			draw_arc(p, 4.7, 0.0, TAU, 18, Color(0.52, 0.47, 0.62, 0.30), 1.1, true)
 
 func _weapon_by_uid(uid: int) -> Dictionary:
 	for w in vault:

@@ -104,6 +104,17 @@ static func card_icon(ring: int, glyph: String) -> Texture2D:
 	_cache[key] = tex
 	return tex
 
+static func card_glyph(glyph: String) -> Texture2D:
+	# 只取符文图标中央 20×20 再放大到 32×32，缩到卡面大小时轮廓才看得清
+	var key := "gm2_%s" % glyph
+	if _cache.has(key):
+		return _cache[key]
+	var im := _blank()
+	_glyph(im, glyph, Cfg.PAL["cream"], Cfg.PAL["ink"], Cfg.PAL["bg2"])
+	var cut: Image = im.get_region(Rect2i(6, 6, 20, 20))
+	cut.resize(32, 32, Image.INTERPOLATE_NEAREST)
+	_cache[key] = ImageTexture.create_from_image(cut)
+	return _cache[key]
 static func _glyph(im: Image, g: String, c: Color, ink: Color, dark: Color) -> void:
 	match g:
 		"sword":
