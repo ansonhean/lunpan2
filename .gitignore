@@ -1,0 +1,15 @@
+# Godot 4 缓存与导出
+.godot/
+export.cfg
+export_presets.cfg
+*.translation
+build/
+export/
+
+# 系统 / 编辑器
+.DS_Store
+Thumbs.db
+*.tmp
+*.bak
+.vscode/
+.idea/

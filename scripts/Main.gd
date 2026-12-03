@@ -1,0 +1,1076 @@
+extends Node2D
+## 命运轮盘 · 古卡牌像素炼金
+## 单场景：轮盘(16/8/4) + 中心四武器格 + 武器栏 + 卡牌背包 + 开始按钮 + 成功率表
+
+const Cfg := preload("res://scripts/Cfg.gd")
+const Art := preload("res://scripts/Art.gd")
+const Sfx := preload("res://scripts/Sfx.gd")
+
+# ---------------- 布局 ----------------
+const W := 640.0
+const H := 360.0
+const CX := 172.0
+const CY := 182.0
+const R_DISC := 45.0
+const R_IN0 := 47.0
+const R_IN1 := 70.5
+const R_MID0 := 74.0
+const R_MID1 := 97.0
+const R_OUT0 := 100.5
+const R_OUT1 := 124.0
+const R_BEZ := 130.0
+const SLOT_R := [112.0, 85.0, 58.5]      # [外, 中, 内]
+const SLOT_D := [18.0, 16.0, 15.0]
+
+# ---------------- 运行时 ----------------
+var font: Font
+var tex_ptr: Texture2D
+var tex_grid: Texture2D
+var tex_cdisc: Texture2D
+var base_tex: Texture2D
+var ring_tex: Array = []
+var deck: Array = []
+var rings: Array = [[], [], []]
+var vault: Array = []
+var equipped: Array = []
+var master_uid := -1
+
+var deck_page := 0
+var vault_page := 0
+
+var t := 0.0
+var state := 0
+var angles := [0.0, 0.0, 0.0]
+var spin_t := 0.0
+const SPIN_DUR := [2.6, 3.4, 4.2]   # 外/中/内，参考 SwordRain 版
+const SPIN_OFF := [0.0, 0.35, 0.7]  # 三层错峰启动
+var spin_from := [0.0, 0.0, 0.0]
+var spin_to := [0.0, 0.0, 0.0]
+var hit := [-1, -1, -1]
+var last_hit_cards: Array = []
+var reveal: Dictionary = {}
+var reveal_t := 0.0
+
+var forges := 0
+var combo := 0
+var best := 0
+var toast := ""
+var toast_t := 0.0
+var flash := 0.0
+var shake := 0.0
+var particles: Array = []
+
+# ---- 转动特效状态 ----
+var speeds := [0.0, 0.0, 0.0]        # 每环瞬时速度 0..1
+var lock_flash := [0.0, 0.0, 0.0]    # 每环落定闪白
+var lock_done := [false, false, false]
+var rays := 0.0                       # 开奖放射光芒强度
+var wave := 0.0                       # 开奖冲击波
+var ptr_ang := 0.0                    # 指针摆角
+var ptr_vel := 0.0                    # 指针角速度
+var sweep_seed := [0.0, 0.0, 0.0]
+
+var hot: Array = []
+
+# ---- 音频 ----
+var sfx_players: Array = []
+var sfx_next := 0
+var hum: AudioStreamPlayer
+var tick_cd := 0.0
+var muted := false
+
+func _ready() -> void:
+	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	for i in 8:
+		var sp := AudioStreamPlayer.new()
+		sp.volume_db = -4.0
+		add_child(sp)
+		sfx_players.append(sp)
+	hum = AudioStreamPlayer.new()
+	hum.stream = Sfx.make_hum()
+	hum.volume_db = -15.0
+	add_child(hum)
+	call_deferred("_prewarm_sfx")
+	font = _load_font()
+	tex_ptr = load("res://art/0.png")
+	tex_grid = load("res://art/11.png")
+	tex_cdisc = load("res://art/12.png")
+
+	for k in 3:
+		var n: int = Cfg.RING_COUNT[k]
+		rings[k] = []
+		for i in n:
+			rings[k].append({})
+
+	var w0 := Cfg.build_weapons()
+	var uid := 0
+	for w in w0:
+		var d: Dictionary = w.duplicate(true)
+		d["uid"] = uid
+		vault.append(d)
+		uid += 1
+	for i in mini(4, vault.size()):
+		equipped.append(vault[i]["uid"])
+	master_uid = equipped[0] if equipped.size() > 0 else -1
+
+	deck = []
+	for c in Cfg.build_deck():
+		deck.append(c)
+
+	var bw := _bake_rings()
+	base_tex = bw[0]
+	ring_tex = [bw[1], bw[2], bw[3]]
+	queue_redraw()
+	_dbg_boot()
+
+func _load_font() -> Font:
+	var d := DirAccess.open("res://font")
+	if d != null:
+		d.list_dir_begin()
+		var fn := d.get_next()
+		while fn != "":
+			var low := fn.to_lower()
+			if low.ends_with(".ttf") or low.ends_with(".otf"):
+				var ff := FontFile.new()
+				ff.load_dynamic_font("res://font/" + fn)
+				ff.antialiasing = TextServer.FONT_ANTIALIASING_GRAY
+				ff.subpixel_positioning = TextServer.SUBPIXEL_POSITIONING_DISABLED
+				ff.hinting = TextServer.HINTING_NONE
+				d.list_dir_end()
+				return ff
+			fn = d.get_next()
+		d.list_dir_end()
+	var sf := SystemFont.new()
+	sf.font_names = PackedStringArray([
+		"Microsoft YaHei UI", "Microsoft YaHei", "SimSun", "SimHei",
+		"Noto Sans CJK SC", "Source Han Sans SC", "PingFang SC", "Hiragino Sans GB",
+	])
+	sf.antialiasing = TextServer.FONT_ANTIALIASING_GRAY
+	sf.subpixel_positioning = TextServer.SUBPIXEL_POSITIONING_DISABLED
+	return sf
+
+# ================= 烘焙静态轮盘 =================
+func _bake_rings() -> Array:
+	# 底：暗盘面 + 外护环（不随环转动）
+	var sz := int(R_BEZ * 2.0 + 8.0)
+	var base := Image.create_empty(sz, sz, false, Image.FORMAT_RGBA8)
+	base.fill(Color(0, 0, 0, 0))
+	var c := sz / 2.0
+	var ink: Color = Cfg.PAL["ink"]
+	var gold: Color = Cfg.PAL["gold"]
+	var dark: Color = ink.lerp(Cfg.PAL["bg2"], 0.45)
+	for y in sz:
+		for x in sz:
+			var dx := x + 0.5 - c
+			var dy := y + 0.5 - c
+			var r := sqrt(dx * dx + dy * dy)
+			if r > R_BEZ:
+				continue
+			var col := dark
+			if r > R_OUT1:
+				col = ink
+				if absf(r - (R_BEZ - 1.5)) < 0.9:
+					col = gold.darkened(0.3)
+				if absf(r - (R_OUT1 + 1.5)) < 0.9:
+					col = gold.lightened(0.12)
+			elif r <= R_DISC:
+				col = Cfg.PAL["cream"]
+			base.set_pixel(x, y, col)
+	for i in 16:
+		var a := TAU * i / 16.0
+		Art._disc(base, int(c + sin(a) * (R_BEZ - 3.5)), int(c - cos(a) * (R_BEZ - 3.5)), 1, Cfg.PAL["gold_lt"])
+
+	# 三条环带：各自一张贴图，独立旋转
+	var out: Array = [ImageTexture.create_from_image(base)]
+	var rsz := int(R_OUT1 * 2.0 + 6.0)
+	var rc2 := rsz / 2.0
+	var spec := [[R_OUT0, R_OUT1, Cfg.PAL["gold"], 16, 4], [R_MID0, R_MID1, Cfg.PAL["red"], 8, 5], [R_IN0, R_IN1, Cfg.PAL["blue"], 4, 5]]
+	for k in 3:
+		var lo: float = spec[k][0]
+		var hi: float = spec[k][1]
+		var band: Color = spec[k][2]
+		var step: float = TAU / float(spec[k][3])
+		var md: int = spec[k][4]
+		var im := Image.create_empty(rsz, rsz, false, Image.FORMAT_RGBA8)
+		im.fill(Color(0, 0, 0, 0))
+		for y in rsz:
+			for x in rsz:
+				var dx := x + 0.5 - rc2
+				var dy := y + 0.5 - rc2
+				var r := sqrt(dx * dx + dy * dy)
+				if r < lo or r > hi:
+					continue
+				var a := atan2(dx, -dy)
+				var col := band
+				if (x % md == 0) and (y % md == 0):
+					col = col.darkened(0.14)
+				var f := fposmod(a / step, 1.0)
+				if minf(f, 1.0 - f) * step * r < 1.1:
+					col = ink
+				if r - lo < 0.9 or hi - r < 0.9:
+					col = ink
+				im.set_pixel(x, y, col)
+		out.append(ImageTexture.create_from_image(im))
+	return out
+
+# ================= 主循环 =================
+func _process(delta: float) -> void:
+	t += delta
+	if toast_t > 0.0:
+		toast_t -= delta
+	flash = maxf(0.0, flash - delta * 2.2)
+	shake = maxf(0.0, shake - delta * 3.0)
+	if state == 1:
+		spin_t += delta
+		var done := 0
+		var crossed := 0
+		var fast := 0.0
+		for k in 3:
+			var tt := clampf((spin_t - float(SPIN_OFF[k])) / float(SPIN_DUR[k]), 0.0, 1.0)
+			if tt >= 1.0:
+				done += 1
+			var e := 1.0 - pow(1.0 - tt, 3.0)
+			var na: float = lerpf(spin_from[k], spin_to[k], e)
+			var seg := TAU / float(Cfg.RING_COUNT[k])
+			crossed += int(absf(na - float(angles[k])) / seg)
+			angles[k] = na
+			fast = maxf(fast, e)
+			# 瞬时角速度（三次缓出的导数），归一化到 0..1
+			speeds[k] = clampf(3.0 * pow(1.0 - tt, 2.0) / 3.0, 0.0, 1.0) if tt < 1.0 else 0.0
+			# 该环刚锁死：闪白 + 二级震动 + 火花
+			if tt >= 1.0 and not lock_done[k]:
+				lock_done[k] = true
+				lock_flash[k] = 1.0
+				shake = maxf(shake, 1.6)
+				var rc: Color = Cfg.PAL[Cfg.RING_COL[k]]
+				var sp: Vector2 = Vector2(CX, CY) + Vector2(0, -1) * SLOT_R[k]
+				for i in 10:
+					var aa := randf() * TAU
+					particles.append({
+						"pos": sp + Vector2(sin(aa), -cos(aa)) * SLOT_D[k] * 0.5,
+						"vel": Vector2(sin(aa), -cos(aa)) * randf_range(30.0, 90.0),
+						"life": randf_range(0.18, 0.40), "max": 0.40,
+						"col": rc.lightened(0.45), "sz": randf_range(1.0, 2.4),
+					})
+		tick_cd -= delta
+		if crossed > 0 and tick_cd <= 0.0:
+			tick_cd = 0.028
+			_play("tick%d" % clampi(int((1.0 - fast) * 8.0), 0, 8))
+			_spawn_spark(Vector2(CX, CY - R_BEZ + 3.0), 2 + int(2.0 * (1.0 - fast)))
+			ptr_vel += 1.8 + 2.6 * (1.0 - fast)
+		if hum != null and hum.playing:
+			hum.pitch_scale = clampf(0.75 + (1.0 - fast) * 0.75, 0.75, 1.6)
+		if done == 3:
+			_on_spin_end()
+	elif state == 2:
+		reveal_t += delta
+	else:
+		for k in 3:
+			angles[k] = fposmod(angles[k] + delta * 0.02, TAU)
+	# 弹簧指针：被卡槽顶开后回弹
+	var pacc := -130.0 * ptr_ang - 11.5 * ptr_vel
+	ptr_vel += pacc * delta
+	ptr_ang += ptr_vel * delta
+	ptr_ang = clampf(ptr_ang, -0.30, 0.30)
+	if state == 0:
+		ptr_ang += sin(t * 1.7) * 0.0016
+	_update_particles(delta)
+	for k in 3:
+		lock_flash[k] = maxf(0.0, float(lock_flash[k]) - delta * 1.9)
+	rays = maxf(0.0, rays - delta * 1.35)
+	wave = maxf(0.0, wave - delta * 1.05)
+	queue_redraw()
+
+## 指针处迸出的火花
+func _spawn_spark(p: Vector2, n: int) -> void:
+	for i in n:
+		var a := randf_range(-1.15, 1.15)
+		var s := randf_range(30.0, 85.0)
+		particles.append({
+			"pos": p,
+			"vel": Vector2(sin(a) * s, absf(cos(a)) * s * 0.75),
+			"life": randf_range(0.13, 0.30), "max": 0.30,
+			"col": Color(1.0, randf_range(0.74, 0.96), 0.38),
+			"sz": randf_range(0.9, 2.0),
+		})
+	if particles.size() > 260:
+		particles = particles.slice(particles.size() - 260)
+
+func _update_particles(delta: float) -> void:
+	var alive: Array = []
+	for q in particles:
+		q["life"] = float(q["life"]) - delta
+		if float(q["life"]) <= 0.0:
+			continue
+		q["pos"] = q["pos"] + q["vel"] * delta
+		q["vel"] = q["vel"] * 0.94
+		alive.append(q)
+	particles = alive
+
+func _draw_particles() -> void:
+	for q in particles:
+		var mx: float = maxf(0.001, float(q["max"]))
+		var f: float = clampf(float(q["life"]) / mx, 0.0, 1.0)
+		var col: Color = q["col"]
+		col.a = f * 0.95
+		draw_circle(q["pos"], float(q["sz"]) * (0.35 + 0.65 * f), col)
+
+# ================= 绘制 =================
+func _draw() -> void:
+	hot.clear()
+	_draw_bg()
+	var sh := Vector2(randf_range(-1.0, 1.0) * shake, randf_range(-1.0, 1.0) * shake)
+	if shake < 0.01:
+		sh = Vector2.ZERO
+	draw_set_transform(sh, 0.0, Vector2.ONE)
+	_draw_wheel()
+	if state == 2:
+		_draw_scrim(clampf(reveal_t * 4.0, 0.0, 1.0))
+	_draw_rays()
+	draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+	_draw_hud()
+	_draw_vault()
+	_draw_deck()
+	_draw_bottom()
+	if state == 2:
+		_draw_reveal()
+	_draw_particles()
+	if wave > 0.01:
+		var rr: float = 40.0 + (1.0 - wave) * 300.0
+		draw_arc(Vector2(CX, CY), rr, 0.0, TAU, 72, Color(1.0, 0.88, 0.45, wave * 0.55), 2.0 + 4.0 * wave, true)
+		draw_arc(Vector2(CX, CY), rr * 0.86, 0.0, TAU, 72, Color(1.0, 0.96, 0.85, wave * 0.35), 1.0 + 2.0 * wave, true)
+	if flash > 0.01:
+		draw_rect(Rect2(0, 0, W, H), Color(1.0, 0.95, 0.8, flash * 0.30))
+	if toast_t > 0.0:
+		_txt_c(W * 0.5, 320, toast, 11, Color(1, 0.9, 0.7, clampf(toast_t, 0.0, 1.0)))
+
+func _draw_bg() -> void:
+	draw_rect(Rect2(0, 0, W, H), Cfg.PAL["bg"])
+	draw_texture_rect(Art.dotgrid(), Rect2(0, 0, W, H), true, Color(1, 1, 1, 0.045))
+
+func _draw_wheel() -> void:
+	var c := Vector2(CX, CY)
+	draw_circle(c, R_BEZ + 6.0, Color(0.85, 0.65, 0.2, 0.05 + 0.02 * sin(t * 2.0)))
+	draw_texture_rect(base_tex, Rect2(c - Vector2(R_BEZ + 4, R_BEZ + 4), Vector2((R_BEZ + 4) * 2, (R_BEZ + 4) * 2)), false)
+
+	# 三条环带按各自角度旋转
+	var rsz: float = R_OUT1 * 2.0 + 6.0
+	for k in 3:
+		draw_set_transform(c, float(angles[k]), Vector2.ONE)
+		draw_texture_rect(ring_tex[k], Rect2(Vector2(-rsz * 0.5, -rsz * 0.5), Vector2(rsz, rsz)), false)
+	draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+
+	for rk in 3:
+		var n: int = Cfg.RING_COUNT[rk]
+		var step := TAU / n
+		var rc: Color = Cfg.PAL[Cfg.RING_COL[rk]]
+		var rot: float = float(angles[rk])
+		for i in n:
+			var a := (float(i) + 0.5) * step + rot
+			var p: Vector2 = c + Vector2(sin(a), -cos(a)) * SLOT_R[rk]
+			var d: float = SLOT_D[rk]
+			var card: Dictionary = rings[rk][i]
+			draw_circle(p, d * 0.5 + 1.5, Cfg.PAL["ink"])
+			if card.is_empty():
+				draw_circle(p, d * 0.5, Cfg.PAL["cream"])
+				draw_circle(p, d * 0.5 - 2.0, Cfg.PAL["cream2"].darkened(0.05))
+				var k2 := 3.0
+				draw_rect(Rect2(p.x - k2, p.y - 1, k2 * 2.0, 2.0), rc.darkened(0.1))
+				draw_rect(Rect2(p.x - 1, p.y - k2, 2.0, k2 * 2.0), rc.darkened(0.1))
+			else:
+				draw_circle(p, d * 0.5, rc.lightened(0.18))
+				var ic := Art.card_icon(card["ring"], card["g"])
+				var s: float = d * 1.04
+				draw_texture_rect(ic, Rect2(p - Vector2(s, s) * 0.5, Vector2(s, s)), false)
+				hot.append({"r": Rect2(p - Vector2(d, d) * 0.62, Vector2(d, d) * 1.24), "k": "slot", "rk": rk, "i": i})
+
+	if state == 2 or (state == 1 and spin_t > float(SPIN_DUR[2]) - 0.4):
+		_draw_hit_beam()
+
+	# 中心：米白圆盘 + 2x2 武器格（比原先小 20%）
+	draw_circle(c, R_DISC + 1.5, Cfg.PAL["ink"])
+	draw_circle(c, R_DISC, Cfg.PAL["cream"])
+	draw_circle(c, R_DISC - 2.0, Cfg.PAL["cream2"].darkened(0.03))
+	var bars := [Cfg.PAL["blue"], Cfg.PAL["red"], Cfg.PAL["green"], Cfg.PAL["gold"]]
+	var cells := [Vector2(-13.5, -13.5), Vector2(13.5, -13.5), Vector2(-13.5, 13.5), Vector2(13.5, 13.5)]
+	for i in 4:
+		var cell: Vector2 = cells[i]
+		var p: Vector2 = c + cell
+		var cr := Rect2(p - Vector2(13, 13), Vector2(26, 26))
+		draw_rect(cr, Cfg.PAL["ink"])
+		draw_rect(cr.grow(-2.0), Cfg.PAL["cream"])
+		draw_rect(Rect2(cr.position.x + 2, cr.end.y - 5, 22, 3), bars[i])
+		var wd: Dictionary = {}
+		if i < equipped.size():
+			wd = _weapon_by_uid(equipped[i])
+		if not wd.is_empty():
+			var ic2 := Art.weapon_icon(wd["cat"], wd["r"])
+			draw_texture_rect(ic2, Rect2(p - Vector2(9.5, 11.0), Vector2(19, 19)), false)
+			if wd["uid"] == master_uid:
+				draw_rect(cr.grow(1), Cfg.PAL["gold_lt"], false, 2)
+			hot.append({"r": cr.grow(2), "k": "equip", "uid": wd["uid"]})
+
+	# 转动特效（速度线 / 扫光 / 落定闪白）
+	_draw_spin_fx()
+
+	# 指针（弹簧式：被卡槽顶开后回弹）
+	var tip_y := CY - R_BEZ + 2.0
+	var ph := 34.0
+	var pw := 19.0
+	var pivot := Vector2(CX, tip_y - ph + 3.0)
+	draw_set_transform(pivot, ptr_ang, Vector2.ONE)
+	draw_texture_rect(tex_ptr, Rect2(-pw * 0.5, 0.0, pw, ph), false)
+	draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+
+func _draw_spin_fx() -> void:
+	var c := Vector2(CX, CY)
+	var mx: float = maxf(speeds[0], maxf(speeds[1], speeds[2]))
+	if mx > 0.05:
+		draw_circle(c, R_BEZ + 2.0, Color(1.0, 0.82, 0.35, 0.05 * mx))
+		draw_circle(c, R_BEZ + 9.0, Color(1.0, 0.75, 0.30, 0.035 * mx))
+	# 1) 轮缘外侧的速度线
+	if mx > 0.02:
+		var n: int = int(8.0 + 34.0 * mx)
+		for i in n:
+			var a: float = fposmod(float(i) * 2.399 + t * (1.6 + 2.4 * mx), TAU)
+			var r0: float = R_BEZ + 4.0 + float(i % 3) * 3.0
+			var ln: float = 6.0 + 16.0 * mx * (0.5 + 0.5 * sin(float(i) * 1.7))
+			var dir := Vector2(sin(a), -cos(a))
+			draw_line(c + dir * r0, c + dir * (r0 + ln), Color(1.0, 0.86, 0.42, 0.10 + 0.40 * mx), 1.0, true)
+	# 2) 每环一道高速扫过的亮弧
+	for k in 3:
+		var s: float = speeds[k]
+		if s < 0.03:
+			continue
+		var rc: Color = Cfg.PAL[Cfg.RING_COL[k]].lightened(0.55)
+		rc.a = 0.10 + 0.46 * s
+		var rr: float = SLOT_R[k]
+		for j in 3:
+			var st: float = t * (3.2 + 3.4 * s) + float(j) * TAU / 3.0 + float(angles[k])
+			draw_arc(c, rr, st, st + 0.20 + 0.40 * s, 14, rc, 2.0 + 3.0 * s, true)
+	# 3) 每环落定的闪白
+	for k in 3:
+		var lf: float = lock_flash[k]
+		if lf <= 0.01:
+			continue
+		var rc2: Color = Cfg.PAL[Cfg.RING_COL[k]].lightened(0.6)
+		rc2.a = lf * 0.85
+		draw_arc(c, SLOT_R[k], 0.0, TAU, 60, rc2, 1.5 + 3.5 * lf, true)
+		draw_arc(c, SLOT_R[k], 0.0, TAU, 60, Color(1.0, 0.95, 0.82, lf * 0.55), 0.8 + 1.4 * lf, true)
+
+func _draw_rays() -> void:
+	if rays <= 0.01:
+		return
+	var c := Vector2(CX, CY)
+	var n := 18
+	var r0: float = R_BEZ * 0.5
+	for i in n:
+		var a: float = float(i) / float(n) * TAU + t * 0.55
+		var ln: float = (R_BEZ + 14.0) * (0.5 + 0.5 * rays)
+		var dir := Vector2(sin(a), -cos(a))
+		draw_line(c + dir * r0, c + dir * ln, Color(1.0, 0.88, 0.45, rays * 0.32), 2.0, true)
+
+func _draw_hit_beam() -> void:
+	var c := Vector2(CX, CY)
+	for rk in 3:
+		var i: int = hit[rk]
+		if i < 0:
+			continue
+		var n: int = Cfg.RING_COUNT[rk]
+		var step := TAU / n
+		var a := (float(i) + 0.5) * step + float(angles[rk])
+		var r0: float = R_DISC + 2.0
+		var r1: float = SLOT_R[rk] + SLOT_D[rk] * 0.5 + 2.0
+		var seg := 8
+		var half := step * 0.5 * 0.9
+		var pts := PackedVector2Array()
+		for k in seg + 1:
+			var aa := a - half + (2.0 * half) * float(k) / float(seg)
+			pts.append(c + Vector2(sin(aa), -cos(aa)) * r1)
+		for k in seg + 1:
+			var aa := a + half - (2.0 * half) * float(k) / float(seg)
+			pts.append(c + Vector2(sin(aa), -cos(aa)) * r0)
+		var pl := PackedColorArray()
+		for k in pts.size():
+			pl.append(Color(1.0, 0.85, 0.35, 0.10))
+		draw_polygon(pts, pl)
+		var p: Vector2 = c + Vector2(sin(a), -cos(a)) * SLOT_R[rk]
+		draw_arc(p, SLOT_D[rk] * 0.5 + 2.0, 0.0, TAU, 20, Color(1.0, 0.88, 0.4, 0.9), 1.5, true)
+func _draw_hud() -> void:
+	draw_rect(Rect2(0, 0, W, 16), Color(0.07, 0.04, 0.10, 0.92))
+	draw_texture_rect(Art.halftone(), Rect2(0, 0, W, 16), true, Color(1, 1, 1, 0.03))
+	draw_rect(Rect2(0, 15, W, 1), Cfg.PAL["gold"].darkened(0.45))
+	_txt_c(W * 0.5, 12, Cfg.T("title"), 11, Cfg.PAL["gold_lt"], 200)
+	var counts := "%s %d/4   %s %d   %s %d" % [Cfg.T("gear"), equipped.size(), Cfg.T("cards"), deck.size(), Cfg.T("forges"), forges]
+	_txt(8, 12, counts, 9, Cfg.PAL["cream"].darkened(0.18))
+	var s2 := "%s %d%%   %s %d" % [Cfg.T("best"), best, Cfg.T("combo"), combo]
+	_txt_r(632, 12, s2, 9, Cfg.PAL["cream"].darkened(0.18), 170)
+
+# ---------------- 面板 ----------------
+func _plate(r: Rect2, gold: bool) -> void:
+	draw_rect(Rect2(r.position + Vector2(2, 2), r.size), Color(0, 0, 0, 0.35))
+	draw_rect(r, Cfg.PAL["panel"])
+	draw_texture_rect(Art.halftone(), r, true, Color(1, 1, 1, 0.04))
+	var edge: Color = Cfg.PAL["gold"] if gold else Cfg.PAL["ink2"]
+	draw_rect(r, Cfg.PAL["ink"], false, 2)
+	draw_rect(r.grow(-2), edge.darkened(0.3), false, 1)
+	for p in [r.position + Vector2(3, 3), Vector2(r.end.x - 3, r.position.y + 3), Vector2(r.position.x + 3, r.end.y - 3), r.end - Vector2(3, 3)]:
+		draw_rect(Rect2(p - Vector2(1, 1), Vector2(2, 2)), edge)
+
+# ---------------- 武器栏 ----------------
+func _vault_rect() -> Rect2:
+	return Rect2(340, 18, 288, 150)
+
+func _draw_vault() -> void:
+	var r := _vault_rect()
+	_plate(r, true)
+	_txt(r.position.x + 8, r.position.y + 14, Cfg.T("vault"), 12, Cfg.PAL["gold_lt"])
+	_txt_r(r.end.x - 8, r.position.y + 14, str(vault.size()), 10, Cfg.PAL["cream2"], 40)
+
+	var per := 8
+	var pages: int = maxi(1, int(ceil(vault.size() / float(per))))
+	vault_page = clampi(vault_page, 0, pages - 1)
+	var gx := r.position.x + 8
+	var gy := r.position.y + 20
+	var cw := 65.0
+	var ch := 58.0
+	for idx in per:
+		var vi: int = vault_page * per + idx
+		if vi >= vault.size():
+			break
+		var wd: Dictionary = vault[vi]
+		var col: int = idx % 4
+		var row: int = idx / 4
+		var cr := Rect2(gx + col * (cw + 4.0), gy + row * (ch + 3.0), cw, ch)
+		var rk: int = wd["r"]
+		var rc: Color = Cfg.RARITY_COL[rk]
+		draw_rect(cr, Cfg.PAL["panel2"])
+		draw_rect(cr, Cfg.PAL["ink"], false, 1)
+		if wd["uid"] == master_uid:
+			draw_rect(cr.grow(1), Cfg.PAL["gold_lt"], false, 1)
+			draw_rect(cr, Color(1.0, 0.8, 0.3, 0.10))
+		draw_rect(Rect2(cr.position, Vector2(cw, 2)), rc)
+		draw_rect(Rect2(cr.position + Vector2(0, 2), Vector2(2, ch - 2)), rc.darkened(0.25))
+		var ic := Art.weapon_icon(wd["cat"], rk)
+		draw_texture_rect(ic, Rect2(cr.position + Vector2(cw * 0.5 - 14, 4), Vector2(28, 28)), false)
+		_txt_c(cr.position.x + cw * 0.5, cr.position.y + 42, wd["n"], 9, Cfg.PAL["cream"], cw)
+		_txt_c(cr.position.x + cw * 0.5, cr.position.y + 53, "%s·伤%d" % [Cfg.RARITY[rk], wd["dmg"]], 7, rc.lightened(0.35), cw)
+		hot.append({"r": cr, "k": "wep", "uid": wd["uid"]})
+
+	if pages > 1:
+		_txt_r(r.end.x - 8, r.end.y - 5, "%d/%d" % [vault_page + 1, pages], 8, Cfg.PAL["cream2"].darkened(0.3), 60)
+
+# ---------------- 卡牌背包 ----------------
+func _deck_rect() -> Rect2:
+	return Rect2(340, 171, 288, 151)
+
+func _draw_deck() -> void:
+	var r := _deck_rect()
+	_plate(r, true)
+	_txt(r.position.x + 8, r.position.y + 14, Cfg.T("deck"), 12, Cfg.PAL["gold_lt"])
+	_txt_r(r.end.x - 8, r.position.y + 14, str(deck.size()), 10, Cfg.PAL["cream2"], 40)
+
+	var per := 10
+	var pages: int = maxi(1, int(ceil(deck.size() / float(per))))
+	deck_page = clampi(deck_page, 0, pages - 1)
+	var gx := r.position.x + 8
+	var gy := r.position.y + 20
+	var cw := 51.0
+	var ch := 56.0
+	for idx in per:
+		var ci: int = deck_page * per + idx
+		if ci >= deck.size():
+			break
+		var card: Dictionary = deck[ci]
+		var col: int = idx % 5
+		var row: int = idx / 5
+		var cr := Rect2(gx + col * (cw + 3.4), gy + row * (ch + 6.0), cw, ch)
+		var rc: Color = Cfg.PAL[Cfg.RING_COL[card["ring"]]]
+		draw_rect(cr, Cfg.PAL["panel2"])
+		draw_rect(cr, rc.darkened(0.35), false, 1)
+		draw_rect(Rect2(cr.position, Vector2(cw, 2)), rc)
+		var ic := Art.card_icon(card["ring"], card["g"])
+		draw_texture_rect(ic, Rect2(cr.position + Vector2(cw * 0.5 - 11, 4), Vector2(22, 22)), false)
+		_txt_c(cr.position.x + cw * 0.5, cr.position.y + 40, card["n"], 8, Cfg.PAL["cream"], cw)
+		_txt_c(cr.position.x + cw * 0.5, cr.position.y + 50, _short(card["desc"]), 6, Cfg.PAL["cream2"].darkened(0.32), cw)
+		hot.append({"r": cr, "k": "card", "idx": ci})
+
+	if pages > 1:
+		_txt_r(r.end.x - 8, r.end.y - 5, "%d/%d" % [deck_page + 1, pages], 8, Cfg.PAL["cream2"].darkened(0.3), 60)
+
+func _short(s: String) -> String:
+	var p: String = s
+	for k in ["伤害 ", "攻速 ", "暴击 ", "命中 ", "成功率 "]:
+		p = p.replace(k, "")
+	p = p.replace(" / ", "  ")
+	return p
+
+# ---------------- 底部 ----------------
+func _btn_rect() -> Rect2:
+	return Rect2(20, 326, 200, 30)
+
+func _rate_rect() -> Rect2:
+	return Rect2(228, 326, 396, 30)
+
+func _draw_bottom() -> void:
+	var b := _btn_rect()
+	var busy := state != 0
+	var base: Color = Cfg.PAL["gold"] if not busy else Cfg.PAL["ink2"]
+	draw_rect(Rect2(b.position + Vector2(2, 3), b.size), Color(0, 0, 0, 0.4))
+	draw_rect(b, base.darkened(0.45))
+	draw_rect(b.grow(-2), base.darkened(0.12))
+	draw_rect(Rect2(b.position + Vector2(2, 2), Vector2(b.size.x - 4, 3)), base.lightened(0.28))
+	draw_rect(b, Cfg.PAL["ink"], false, 2)
+	var label: String = Cfg.T("start") if state == 0 else Cfg.T("spinning")
+	_txt_c(b.position.x + b.size.x * 0.5, b.position.y + 19, label, 14, Cfg.PAL["ink"] if not busy else Cfg.PAL["cream2"], b.size.x)
+	hot.append({"r": b, "k": "start"})
+
+	var rr := _rate_rect()
+	_plate(rr, false)
+	_txt(rr.position.x + 8, rr.position.y + 10, "%s · %s" % [Cfg.T("difficulty"), Cfg.T("base")], 7, Cfg.PAL["cream2"].darkened(0.35))
+	var mx: int = -1
+	if master_uid >= 0:
+		var mw := _weapon_by_uid(master_uid)
+		if not mw.is_empty():
+			mx = Cfg.BASE_RATE[mw["r"]]
+	var chip_w := 80.0
+	for i in 4:
+		var x: float = rr.position.x + 4 + i * chip_w
+		var y: float = rr.position.y + 23
+		draw_circle(Vector2(x + 3, y - 3), 2.5, Cfg.RARITY_COL[i])
+		_txt(x + 9, y, Cfg.RARITY[i], 8, Cfg.PAL["cream2"])
+		var hi: bool = (mx == Cfg.BASE_RATE[i])
+		_txt_r(x + chip_w - 10, y, "%d%%" % Cfg.BASE_RATE[i], 9, Cfg.PAL["cream"] if hi else Cfg.PAL["cream2"].darkened(0.35), 30)
+
+# ---------------- 结算面板 ----------------
+func _draw_scrim(a: float) -> void:
+	draw_rect(Rect2(0, 0, W, H), Color(0.03, 0.01, 0.05, 0.74 * a))
+
+func _draw_reveal() -> void:
+	var a := clampf(reveal_t * 4.0, 0.0, 1.0)
+	_draw_scrim(a)
+	var r := Rect2(146, 50, 348, 292)
+	var win: bool = reveal.get("win", false)
+	var tc: Color = Cfg.PAL["gold_lt"] if win else Cfg.PAL["red_lt"]
+	_plate(r, true)
+	# 标题带
+	draw_rect(Rect2(r.position, Vector2(r.size.x, 26)), tc.darkened(0.62))
+	draw_rect(Rect2(r.position + Vector2(0, 26), Vector2(r.size.x, 1)), tc.darkened(0.2))
+	_txt_c(W * 0.5, r.position.y + 18, Cfg.T("win") if win else Cfg.T("lose"), 15, tc)
+	_txt_r(r.end.x - 10, r.position.y + 18, "ALCHEMY", 7, tc.darkened(0.35), 90)
+
+	var wd: Dictionary = reveal.get("weapon", {})
+	if not wd.is_empty():
+		var rk: int = wd.get("r", 0)
+		var rc: Color = Cfg.RARITY_COL[rk]
+		# 预览框
+		var pb := Rect2(r.position.x + 14, r.position.y + 38, 96, 92)
+		draw_rect(pb, Cfg.PAL["panel2"])
+		draw_rect(pb, rc.darkened(0.45), false, 1)
+		draw_rect(Rect2(pb.position, Vector2(pb.size.x, 2)), rc.darkened(0.1))
+		var ic := Art.weapon_icon(wd.get("cat", "短枪"), rk)
+		draw_texture_rect(ic, Rect2(pb.position + Vector2(12, 10), Vector2(72, 72)), false)
+		_txt(pb.position.x + 4, pb.end.y - 5, Cfg.RARITY[rk], 8, rc.lightened(0.4))
+		_txt_r(pb.end.x - 4, pb.end.y - 5, "%s %d" % [Cfg.T("dmg"), int(wd.get("dmg", 0))], 8, Cfg.PAL["cream2"].darkened(0.2), 60)
+
+		_txt(r.position.x + 120, r.position.y + 56, wd.get("n", ""), 13, Cfg.PAL["cream"])
+		_txt(r.position.x + 120, r.position.y + 72, "%s · %s" % [Cfg.RARITY[rk], wd.get("cat", "")], 9, rc.lightened(0.3))
+		var rows := [
+			[Cfg.T("dmg"), str(wd.get("dmg", 0)), float(reveal.get("ddmg", 0))],
+			[Cfg.T("spd"), "%.2f" % float(wd.get("spd", 0.0)), float(reveal.get("dspd", 0.0))],
+			[Cfg.T("crit"), "%d%%" % int(wd.get("crit", 0)), float(reveal.get("dcrit", 0))],
+		]
+		for i in rows.size():
+			var y: float = r.position.y + 96 + i * 15
+			_txt(r.position.x + 120, y, rows[i][0], 9, Cfg.PAL["cream2"].darkened(0.3))
+			_txt(r.position.x + 158, y, rows[i][1], 10, Cfg.PAL["cream"])
+			var dv: float = rows[i][2]
+			if absf(dv) > 0.001:
+				var s: String = ""
+				if i == 1:
+					s = "+%.2f" % dv
+				elif i == 2:
+					s = "+%d%%" % int(dv)
+				else:
+					s = "+%d" % int(dv)
+				_txt(r.position.x + 206, y, s, 10, Cfg.PAL["green"].lightened(0.4))
+
+	# 命中卡牌
+	var fy: float = r.position.y + 152
+	draw_rect(Rect2(r.position.x + 14, fy - 9, r.size.x - 28, 1), Cfg.PAL["ink2"])
+	_txt(r.position.x + 14, fy, "%s  %d" % [Cfg.T("hit"), last_hit_cards.size()], 9, Cfg.PAL["cream2"].darkened(0.15))
+	for i in last_hit_cards.size():
+		var card: Dictionary = last_hit_cards[i]
+		var x: float = r.position.x + 14 + i * 108
+		var y: float = fy + 6
+		var cc: Color = Cfg.PAL[Cfg.RING_COL[card["ring"]]]
+		draw_rect(Rect2(x, y, 100, 40), Cfg.PAL["panel2"])
+		draw_rect(Rect2(x, y, 100, 40), cc.darkened(0.15), false, 1)
+		draw_rect(Rect2(x, y, 100, 2), cc)
+		var ic2 := Art.card_icon(card["ring"], card["g"])
+		draw_texture_rect(ic2, Rect2(x + 5, y + 7, 26, 26), false)
+		_txt(x + 36, y + 19, card["n"], 9, Cfg.PAL["cream"])
+		_txt(x + 36, y + 31, _short(card["desc"]), 7, Cfg.PAL["cream2"].darkened(0.28))
+
+	# 成功率拆分
+	var by: float = r.end.y - 46
+	draw_rect(Rect2(r.position.x + 14, by - 16, r.size.x - 28, 1), Cfg.PAL["ink2"])
+	var base_i: int = reveal.get("base", 0)
+	var add_i: int = reveal.get("add", 0)
+	_txt(r.position.x + 14, by, Cfg.T("rate"), 9, Cfg.PAL["cream2"].darkened(0.2))
+	_txt(r.position.x + 62, by, "%s %d%%" % [Cfg.T("base"), base_i], 10, Cfg.PAL["cream"])
+	_txt(r.position.x + 146, by, "%s +%d%%" % [Cfg.T("hit"), add_i], 10, Color(0.55, 0.85, 1.0))
+	_txt(r.position.x + 236, by, "= %d%%" % (base_i + add_i), 15, Cfg.PAL["gold_lt"])
+
+	var note: String = Cfg.T("added") if win else ("%s · %s" % [Cfg.T("miss"), Cfg.T("kept")])
+	_txt(r.position.x + 14, r.end.y - 14, note, 9, Cfg.PAL["green"].lightened(0.35) if win else Cfg.PAL["red_lt"].darkened(0.05))
+	_txt_r(r.end.x - 14, r.end.y - 14, Cfg.T("click_cont"), 9, Cfg.PAL["cream2"].darkened(0.05), 200)
+
+
+# ================= 文本 =================
+func _txt(x: float, y: float, s: String, size: int, col: Color) -> void:
+	draw_string(font, Vector2(x, y), s, HORIZONTAL_ALIGNMENT_LEFT, -1, size, col)
+
+func _txt_c(cx: float, y: float, s: String, size: int, col: Color, w: float = 420.0) -> void:
+	draw_string(font, Vector2(cx - w * 0.5, y), s, HORIZONTAL_ALIGNMENT_CENTER, w, size, col)
+
+func _txt_r(rx: float, y: float, s: String, size: int, col: Color, w: float = 120.0) -> void:
+	draw_string(font, Vector2(rx - w, y), s, HORIZONTAL_ALIGNMENT_RIGHT, w, size, col)
+
+# ================= 逻辑 =================
+func _weapon_by_uid(uid: int) -> Dictionary:
+	for w in vault:
+		if w["uid"] == uid:
+			return w
+	return {}
+
+func _equip_to_center(uid: int) -> void:
+	if equipped.size() < 4:
+		equipped.append(uid)
+	else:
+		equipped[3] = uid
+
+func _place_card(idx: int) -> void:
+	if state != 0 or idx < 0 or idx >= deck.size():
+		return
+	var card: Dictionary = deck[idx]
+	var rk: int = card["ring"]
+	for i in rings[rk].size():
+		if rings[rk][i].is_empty():
+			rings[rk][i] = card
+			deck.remove_at(idx)
+			deck_page = clampi(deck_page, 0, maxi(0, int(ceil(deck.size() / 12.0)) - 1))
+			_play("place")
+			return
+	_flash_toast("该色环已满")
+	_play("deny")
+
+func _take_card(rk: int, i: int) -> void:
+	var card: Dictionary = rings[rk][i]
+	if card.is_empty():
+		return
+	rings[rk][i] = {}
+	deck.append(card)
+	_play("take")
+
+func _flash_toast(s: String) -> void:
+	toast = s
+	toast_t = 1.6
+
+func _start_spin() -> void:
+	if state != 0:
+		return
+	if master_uid < 0:
+		_flash_toast(Cfg.T("need_master"))
+		_play("deny")
+		return
+	var total := 0
+	for k in 3:
+		for c in rings[k]:
+			if not c.is_empty():
+				total += 1
+	if total == 0:
+		_flash_toast(Cfg.T("empty_ring"))
+		_play("deny")
+		return
+	for k in 3:
+		var n: int = Cfg.RING_COUNT[k]
+		var step := TAU / n
+		var h := randi() % n
+		hit[k] = h
+		var want := -((float(h) + 0.5) * step)
+		var cur: float = float(angles[k])
+		spin_from[k] = cur
+		spin_to[k] = cur + TAU * float(2 + k) + fposmod(want - cur, TAU)
+	spin_t = 0.0
+	tick_cd = 0.0
+	state = 1
+	for k in 3:
+		lock_done[k] = false
+		lock_flash[k] = 0.0
+		speeds[k] = 1.0
+	rays = 0.0
+	_play("spinup")
+	hum.pitch_scale = 1.0
+	hum.play()
+
+
+
+func _on_spin_end() -> void:
+	if hum != null and hum.playing:
+		hum.stop()
+	_play("lock0")
+	_sfx_later("lock1", 0.16)
+	_sfx_later("lock2", 0.32)
+	shake = 0.55
+	for k in 3:
+		angles[k] = fposmod(float(spin_to[k]), TAU)
+		# 自检：指针正下方的槽必须等于预先抽中的槽
+		var n: int = Cfg.RING_COUNT[k]
+		var step := TAU / n
+		var under: int = int(fposmod(-float(angles[k]), TAU) / step) % n
+		if _dbg_auto or _dbg_dir != "":
+			print("[RING %d] hit=%d under=%d %s" % [k, hit[k], under, "OK" if under == hit[k] else "MISMATCH"])
+
+	last_hit_cards = []
+	var dmg := 0
+	var spd := 0.0
+	var crit := 0
+	var add := 0
+	for rk in 3:
+		var card: Dictionary = rings[rk][hit[rk]]
+		if card.is_empty():
+			continue
+		last_hit_cards.append(card)
+		var e: Dictionary = card["e"]
+		dmg += int(e.get("dmg", 0))
+		spd += float(e.get("spd", 0.0))
+		crit += int(e.get("crit", 0))
+		add += int(e.get("rate", 0))
+
+	var mw := _weapon_by_uid(master_uid)
+	var base_i: int = Cfg.BASE_RATE[mw["r"]] if not mw.is_empty() else 30
+	best = maxi(best, base_i + add)
+	var win := randi_range(1, 100) <= base_i + add
+	if _dbg_win:
+		win = true
+
+	for rk in 3:
+		rings[rk][hit[rk]] = {}
+
+	var out_w: Dictionary = {}
+	var ddmg := 0.0
+	var dspd := 0.0
+	var dcrit := 0.0
+	if win:
+		var rar := Cfg.rarity_of_roll(randf())
+		var mult: float = [1.0, 1.35, 1.8, 2.6][rar]
+		var nd := int(round((float(mw["dmg"]) + float(dmg)) * mult))
+		var ns := snappedf(float(mw["spd"]) + spd, 0.01)
+		var nc := clampi(int(mw["crit"]) + crit, 5, 95)
+		out_w = {
+			"uid": 1000 + forges, "n": Cfg.forge_name(mw["cat"], rar), "cat": mw["cat"],
+			"r": rar, "dmg": nd, "spd": ns, "crit": nc,
+		}
+		vault.append(out_w)
+		for i in vault.size():
+			if vault[i]["uid"] == master_uid:
+				vault.remove_at(i)
+				break
+		equipped.erase(master_uid)
+		master_uid = out_w["uid"]
+		_equip_to_center(master_uid)
+		ddmg = float(nd) - float(mw["dmg"])
+		dspd = ns - float(mw["spd"])
+		dcrit = float(nc) - float(mw["crit"])
+		forges += 1
+		combo += 1
+		flash = 1.0
+		shake = 1.0
+		_burst()
+		_sfx_later("jackpot%d" % rar, 0.34)
+	else:
+		combo = 0
+		_sfx_later("deny", 0.34)
+
+	reveal = {
+		"win": win, "weapon": out_w if win else mw, "base": base_i, "add": add,
+		"ddmg": ddmg, "dspd": dspd, "dcrit": dcrit,
+	}
+	reveal_t = 0.0
+	state = 2
+
+func _burst() -> void:
+	rays = 1.0
+	wave = 1.0
+	flash = maxf(flash, 0.55)
+	shake = maxf(shake, 2.4)
+	for i in 42:
+		var a := randf() * TAU
+		var s := randf_range(55.0, 215.0)
+		var gold := randf() < 0.72
+		particles.append({
+			"pos": Vector2(CX, CY) + Vector2(sin(a), -cos(a)) * randf_range(18.0, 50.0),
+			"vel": Vector2(sin(a), -cos(a)) * s,
+			"life": randf_range(0.5, 1.2), "max": 1.2,
+			"col": Color(1.0, 0.82, 0.35) if gold else Color(1.0, 0.96, 0.86),
+			"sz": randf_range(1.0, 2.6),
+		})
+
+func _close_reveal() -> void:
+	state = 0
+	reveal = {}
+	last_hit_cards = []
+	hit = [-1, -1, -1]
+
+# ================= 音频 =================
+func _play(n: String, pitch: float = 0.0) -> void:
+	if sfx_players.is_empty():
+		return
+	var p: AudioStreamPlayer = sfx_players[sfx_next]
+	sfx_next = (sfx_next + 1) % sfx_players.size()
+	p.stream = Sfx.get_sfx(n)
+	p.pitch_scale = 1.0 + pitch * 0.01
+	p.play()
+
+func _sfx_later(n: String, d: float) -> void:
+	await get_tree().create_timer(d).timeout
+	_play(n)
+
+## 预渲染全部音效，避免开奖那一帧才合成导致掉帧
+func _prewarm_sfx() -> void:
+	for n in ["cardtap", "click", "hover", "place", "take", "spinup", "lock0", "lock1", "lock2", "deny", "combo"]:
+		Sfx.get_sfx(n)
+	for i in 9:
+		Sfx.get_sfx("tick%d" % i)
+	for i in 4:
+		Sfx.get_sfx("jackpot%d" % i)
+
+# ================= 输入 =================
+func _toggle_fullscreen() -> void:
+	var w := get_window()
+	var full := w.mode == Window.MODE_FULLSCREEN or w.mode == Window.MODE_EXCLUSIVE_FULLSCREEN
+	if full:
+		w.mode = Window.MODE_WINDOWED
+		w.size = Vector2i(1280, 720)
+	else:
+		w.mode = Window.MODE_EXCLUSIVE_FULLSCREEN
+
+func _unhandled_input(e: InputEvent) -> void:
+	if e is InputEventKey and e.pressed and not e.echo:
+		if e.keycode == KEY_ESCAPE:
+			get_tree().quit()
+		elif e.keycode == KEY_L:
+			Cfg.LANG = "en" if Cfg.LANG == "zh" else "zh"
+		elif e.keycode == KEY_M:
+			muted = not muted
+			AudioServer.set_bus_mute(0, muted)
+		elif e.keycode == KEY_F11 or e.keycode == KEY_F:
+			_toggle_fullscreen()
+	if e is InputEventMouseButton and e.pressed:
+		var p := get_global_mouse_position()
+		if e.button_index == MOUSE_BUTTON_LEFT:
+			_click(p)
+		elif e.button_index == MOUSE_BUTTON_RIGHT:
+			_right_click(p)
+
+func _click(p: Vector2) -> void:
+	if state == 2:
+		if reveal_t > 0.25:
+			_close_reveal()
+		return
+	if state != 0:
+		return
+	for h in hot:
+		var rr: Rect2 = h["r"]
+		if rr.has_point(p):
+			match h["k"]:
+				"start":
+					_start_spin()
+					return
+				"card":
+					_place_card(h["idx"])
+					return
+				"slot":
+					_take_card(h["rk"], h["i"])
+					return
+				"wep":
+					master_uid = h["uid"]
+					if not equipped.has(master_uid):
+						_equip_to_center(master_uid)
+					_play("click")
+					return
+				"equip":
+					master_uid = h["uid"]
+					_play("click")
+					return
+
+func _right_click(p: Vector2) -> void:
+	for h in hot:
+		var rr: Rect2 = h["r"]
+		if rr.has_point(p):
+			if h["k"] == "slot":
+				_take_card(h["rk"], h["i"])
+			return
+
+# ================= 调试：自动截图（仅 --auto/--shot 时生效，不影响正常游玩） =================
+var _dbg_dir := ""
+var _dbg_auto := false
+var _dbg_win := false
+
+func _dbg_boot() -> void:
+	var ua := OS.get_cmdline_user_args()
+	if ua.size() == 0:
+		return
+	if ua.has("--win"):
+		_dbg_win = true
+	# 允许 --win 之类的开关排在 --auto/--shot 前面
+	var mode := -1
+	for i in ua.size():
+		if ua[i] == "--auto" or ua[i] == "--shot":
+			mode = i
+			break
+	if mode < 0:
+		return
+	var dir_arg: String = ua[mode + 1] if ua.size() > mode + 1 else "user://"
+	if ua[mode] == "--auto":
+		_dbg_auto = true
+		_dbg_dir = dir_arg
+		if not _dbg_dir.ends_with("/"):
+			_dbg_dir += "/"
+		DirAccess.make_dir_recursive_absolute(_dbg_dir)
+		_dbg_script()
+	else:
+		_dbg_dir = dir_arg
+		_dbg_one()
+
+func _dbg_snap(n: String) -> void:
+	await RenderingServer.frame_post_draw
+	var img := get_viewport().get_texture().get_image()
+	var p := _dbg_dir + n + ".png"
+	var e := img.save_png(p)
+	print("SHOT ", p, " -> ", e, " ", img.get_width(), "x", img.get_height())
+
+func _dbg_one() -> void:
+	await get_tree().create_timer(1.2).timeout
+	await _dbg_snap("shot")
+	get_tree().quit()
+
+func _dbg_script() -> void:
+	await get_tree().create_timer(1.2).timeout
+	await _dbg_snap("a_idle")
+	_place_card(24)
+	_place_card(16)
+	_place_card(0)
+	await get_tree().create_timer(0.4).timeout
+	await _dbg_snap("b_placed")
+	_start_spin()
+	await get_tree().create_timer(1.5).timeout
+	await _dbg_snap("c_spin")
+	await get_tree().create_timer(1.6).timeout
+	await _dbg_snap("c2_spin")
+	await get_tree().create_timer(2.2).timeout
+	await _dbg_snap("c3_burst")
+	await get_tree().create_timer(1.0).timeout
+	await _dbg_snap("d_reveal")
+	get_tree().quit()
