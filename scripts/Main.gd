@@ -24,6 +24,7 @@ const SLOT_D := [18.0, 16.0, 15.0]
 
 # ---------------- 运行时 ----------------
 var font: Font
+var qual := 1                          # 0 像素 / 1 中间 / 2 清晰
 var tex_ptr: Texture2D
 var tex_grid: Texture2D
 var tex_cdisc: Texture2D
@@ -91,7 +92,7 @@ func _ready() -> void:
 	hum.volume_db = -15.0
 	add_child(hum)
 	call_deferred("_prewarm_sfx")
-	font = _load_font()
+	_apply_quality()
 	tex_ptr = load("res://art/0.png")
 	tex_grid = load("res://art/11.png")
 	tex_cdisc = load("res://art/12.png")
@@ -123,7 +124,17 @@ func _ready() -> void:
 	queue_redraw()
 	_dbg_boot()
 
-func _load_font() -> Font:
+func _apply_quality() -> void:
+	var win := get_window()
+	if qual == 0:
+		win.content_scale_mode = Window.CONTENT_SCALE_MODE_VIEWPORT
+	else:
+		win.content_scale_mode = Window.CONTENT_SCALE_MODE_CANVAS_ITEMS
+	win.content_scale_aspect = Window.CONTENT_SCALE_ASPECT_KEEP
+	font = _load_font(qual == 2)
+	queue_redraw()
+
+func _load_font(crisp: bool = false) -> Font:
 	var d := DirAccess.open("res://font")
 	if d != null:
 		d.list_dir_begin()
@@ -133,8 +144,8 @@ func _load_font() -> Font:
 			if low.ends_with(".ttf") or low.ends_with(".otf"):
 				var ff := FontFile.new()
 				ff.load_dynamic_font("res://font/" + fn)
-				ff.antialiasing = TextServer.FONT_ANTIALIASING_GRAY
-				ff.subpixel_positioning = TextServer.SUBPIXEL_POSITIONING_DISABLED
+				ff.antialiasing = TextServer.FONT_ANTIALIASING_GRAY if crisp else TextServer.FONT_ANTIALIASING_NONE
+				ff.subpixel_positioning = TextServer.SUBPIXEL_POSITIONING_AUTO if crisp else TextServer.SUBPIXEL_POSITIONING_DISABLED
 				ff.hinting = TextServer.HINTING_NONE
 				d.list_dir_end()
 				return ff
@@ -145,8 +156,8 @@ func _load_font() -> Font:
 		"Microsoft YaHei UI", "Microsoft YaHei", "SimSun", "SimHei",
 		"Noto Sans CJK SC", "Source Han Sans SC", "PingFang SC", "Hiragino Sans GB",
 	])
-	sf.antialiasing = TextServer.FONT_ANTIALIASING_GRAY
-	sf.subpixel_positioning = TextServer.SUBPIXEL_POSITIONING_DISABLED
+	sf.antialiasing = TextServer.FONT_ANTIALIASING_GRAY if crisp else TextServer.FONT_ANTIALIASING_NONE
+	sf.subpixel_positioning = TextServer.SUBPIXEL_POSITIONING_AUTO if crisp else TextServer.SUBPIXEL_POSITIONING_DISABLED
 	return sf
 
 # ================= 烘焙静态轮盘 =================
@@ -635,7 +646,7 @@ func _draw_bottom() -> void:
 
 	var rr := _rate_rect()
 	_plate(rr, false)
-	_txt(rr.position.x + 8, rr.position.y + 10, "%s · %s" % [Cfg.T("difficulty"), Cfg.T("base")], 7, Cfg.PAL["cream2"].darkened(0.35))
+	_txt(rr.position.x + 8, rr.position.y + 10, Cfg.T("difficulty"), 7, Cfg.PAL["cream2"].darkened(0.35))
 	var mx: int = -1
 	if master_uid >= 0:
 		var mw := _weapon_by_uid(master_uid)
@@ -973,6 +984,10 @@ func _unhandled_input(e: InputEvent) -> void:
 		elif e.keycode == KEY_M:
 			muted = not muted
 			AudioServer.set_bus_mute(0, muted)
+		elif e.keycode == KEY_T:
+			qual = (qual + 1) % 3
+			_apply_quality()
+			_flash_toast("画质：%s" % ["像素", "中间", "清晰"][qual])
 		elif e.keycode == KEY_F11 or e.keycode == KEY_F:
 			_toggle_fullscreen()
 	if e is InputEventMouseButton and e.pressed:
