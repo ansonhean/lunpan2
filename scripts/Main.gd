@@ -242,6 +242,7 @@ func _process(delta: float) -> void:
 				lock_done[k] = true
 				lock_flash[k] = 1.0
 				shake = maxf(shake, 1.6)
+				ptr_vel += -7.0 + 2.0 * float(k)
 				var rc: Color = Cfg.PAL[Cfg.RING_COL[k]]
 				var sp: Vector2 = Vector2(CX, CY) + Vector2(0, -1) * SLOT_R[k]
 				for i in 10:
@@ -257,7 +258,6 @@ func _process(delta: float) -> void:
 			tick_cd = 0.028
 			_play("tick%d" % clampi(int((1.0 - fast) * 8.0), 0, 8))
 			_spawn_spark(Vector2(CX, CY - R_BEZ + 3.0), 2 + int(2.0 * (1.0 - fast)))
-			ptr_vel += 1.8 + 2.6 * (1.0 - fast)
 		if hum != null and hum.playing:
 			hum.pitch_scale = clampf(0.75 + (1.0 - fast) * 0.75, 0.75, 1.6)
 		if done == 3:
@@ -267,13 +267,17 @@ func _process(delta: float) -> void:
 	else:
 		for k in 3:
 			angles[k] = fposmod(angles[k] + delta * 0.02, TAU)
-	# 弹簧指针：被卡槽顶开后回弹
-	var pacc := -130.0 * ptr_ang - 11.5 * ptr_vel
+	# 弹簧指针：轮子转得越快，指针被铆钉顶开越多；停下后回弹、抖动
+	var wsum := 0.0
+	for k in 3:
+		wsum = maxf(wsum, float(speeds[k]))
+	var ptarget := -0.46 * wsum
+	var pacc := 260.0 * (ptarget - ptr_ang) - 19.0 * ptr_vel
 	ptr_vel += pacc * delta
 	ptr_ang += ptr_vel * delta
-	ptr_ang = clampf(ptr_ang, -0.30, 0.30)
+	ptr_ang = clampf(ptr_ang, -0.34, 0.34)
 	if state == 0:
-		ptr_ang += sin(t * 1.7) * 0.0016
+		ptr_ang = ptr_ang * 0.92 + sin(t * 1.7) * 0.0016
 	_update_particles(delta)
 	for k in 3:
 		lock_flash[k] = maxf(0.0, float(lock_flash[k]) - delta * 1.9)
@@ -418,7 +422,11 @@ func _draw_wheel() -> void:
 	var ph := 34.0
 	var pw := 19.0
 	var pivot := Vector2(CX, tip_y - ph + 3.0)
-	draw_set_transform(pivot, ptr_ang, Vector2.ONE)
+	var vib := 0.0
+	if state == 1:
+		var wv: float = maxf(speeds[0], maxf(speeds[1], speeds[2]))
+		vib = (sin(t * 53.0) * 0.018 + sin(t * 31.0) * 0.010) * wv
+	draw_set_transform(pivot, ptr_ang + vib, Vector2.ONE)
 	draw_texture_rect(tex_ptr, Rect2(-pw * 0.5, 0.0, pw, ph), false)
 	draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
