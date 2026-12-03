@@ -576,6 +576,9 @@ func _draw_vault() -> void:
 		draw_rect(Rect2(cr.position + Vector2(0, 2), Vector2(2, ch - 2)), rc.darkened(0.25))
 		var ic := Art.weapon_icon(wd["cat"], rk)
 		draw_texture_rect(ic, Rect2(cr.position + Vector2(cw * 0.5 - 14, 4), Vector2(28, 28)), false)
+		# 符文印记：左上角一排彩色小菱形
+		if wd.has("runes") and not (wd["runes"] as Array).is_empty():
+			_draw_rune_marks(cr.position + Vector2(5, 7), wd["runes"])
 		_txt_c(cr.position.x + cw * 0.5, cr.position.y + 42, wd["n"], 9, Cfg.PAL["cream"], cw)
 		_txt_c(cr.position.x + cw * 0.5, cr.position.y + 53, "%s·伤%d" % [Cfg.RARITY[rk], wd["dmg"]], 7, rc.lightened(0.35), cw)
 		hot.append({"r": cr, "k": "wep", "uid": wd["uid"]})
@@ -718,10 +721,11 @@ func _draw_reveal() -> void:
 					s = "+%d" % int(dv)
 				_txt(r.position.x + 206, y, s, 10, Cfg.PAL["green"].lightened(0.4))
 
-	# 命中卡牌
+	# 符文印记
 	var fy: float = r.position.y + 152
 	draw_rect(Rect2(r.position.x + 14, fy - 9, r.size.x - 28, 1), Cfg.PAL["ink2"])
-	_txt(r.position.x + 14, fy, "%s  %d" % [Cfg.T("hit"), last_hit_cards.size()], 9, Cfg.PAL["cream2"].darkened(0.15))
+	var hit_lbl: String = Cfg.T("imprint") if win else Cfg.T("hit")
+	_txt(r.position.x + 14, fy, "%s  %d" % [hit_lbl, last_hit_cards.size()], 9, Cfg.PAL["cream2"].darkened(0.15))
 	for i in last_hit_cards.size():
 		var card: Dictionary = last_hit_cards[i]
 		var x: float = r.position.x + 14 + i * 108
@@ -734,6 +738,23 @@ func _draw_reveal() -> void:
 		draw_texture_rect(ic2, Rect2(x + 5, y + 7, 26, 26), false)
 		_txt(x + 36, y + 19, card["n"], 9, Cfg.PAL["cream"])
 		_txt(x + 36, y + 31, _short(card["desc"]), 7, Cfg.PAL["cream2"].darkened(0.28))
+
+	# 符文属性汇总
+	if win:
+		var parts: Array = []
+		if int(reveal.get("rdmg", 0)) != 0:
+			parts.append("%s +%d" % [Cfg.T("dmg"), int(reveal["rdmg"])])
+		if absf(float(reveal.get("rspd", 0.0))) > 0.001:
+			parts.append("%s +%.2f" % [Cfg.T("spd"), float(reveal["rspd"])])
+		if int(reveal.get("rcrit", 0)) != 0:
+			parts.append("%s +%d%%" % [Cfg.T("crit"), int(reveal["rcrit"])])
+		var rb := ""
+		for i in parts.size():
+			if i > 0:
+				rb += " · "
+			rb += str(parts[i])
+		_txt(r.position.x + 14, fy + 60, Cfg.T("rune_bonus"), 8, Cfg.PAL["cream2"].darkened(0.32))
+		_txt(r.position.x + 74, fy + 60, rb if rb != "" else Cfg.T("rune_none"), 9, Cfg.PAL["gold_lt"].darkened(0.08))
 
 	# 成功率拆分
 	var by: float = r.end.y - 46
@@ -772,6 +793,21 @@ func _draw_txt(pos: Vector2, s: String, al: int, w: float, size: int, col: Color
 	draw_string(font, pos, s, al, w, size, col)
 
 # ================= 逻辑 =================
+func _draw_rune_marks(o: Vector2, runes: Array) -> void:
+	# 符文印记：一排小菱形，颜色对应符文所在色环
+	for i in mini(runes.size(), 3):
+		var c: Color = Cfg.PAL[Cfg.RING_COL[(runes[i] as Dictionary)["ring"]]]
+		var p := o + Vector2(i * 6.0, 0.0)
+		var h := 2.3
+		var pts := PackedVector2Array([
+			p + Vector2(0, -h), p + Vector2(h, 0), p + Vector2(0, h), p + Vector2(-h, 0),
+		])
+		var outline := PackedVector2Array()
+		for q in pts:
+			outline.append(p + (q - p) * 1.45)
+		draw_colored_polygon(outline, Cfg.PAL["ink"])
+		draw_colored_polygon(pts, c)
+
 func _weapon_by_uid(uid: int) -> Dictionary:
 	for w in vault:
 		if w["uid"] == uid:
@@ -831,6 +867,8 @@ func _start_spin() -> void:
 		var n: int = Cfg.RING_COUNT[k]
 		var step := TAU / n
 		var h := randi() % n
+		if _dbg_auto or _dbg_dir != "":
+			h = clampi(hit[k], 0, n - 1)
 		hit[k] = h
 		var want := -((float(h) + 0.5) * step)
 		var cur: float = float(angles[k])
@@ -902,9 +940,12 @@ func _on_spin_end() -> void:
 		var nd := int(round((float(mw["dmg"]) + float(dmg)) * mult))
 		var ns := snappedf(float(mw["spd"]) + spd, 0.01)
 		var nc := clampi(int(mw["crit"]) + crit, 5, 95)
+		var nrunes: Array = (mw.get("runes", []) as Array).duplicate()
+		nrunes.append_array(last_hit_cards)
 		out_w = {
 			"uid": 1000 + forges, "n": Cfg.forge_name(mw["cat"], rar), "cat": mw["cat"],
 			"r": rar, "dmg": nd, "spd": ns, "crit": nc,
+			"runes": nrunes,
 		}
 		vault.append(out_w)
 		for i in vault.size():
@@ -930,6 +971,7 @@ func _on_spin_end() -> void:
 	reveal = {
 		"win": win, "weapon": out_w if win else mw, "base": base_i, "add": add,
 		"ddmg": ddmg, "dspd": dspd, "dcrit": dcrit,
+		"rdmg": dmg, "rspd": spd, "rcrit": crit,
 	}
 	reveal_t = 0.0
 	state = 2
@@ -1103,9 +1145,11 @@ func _dbg_one() -> void:
 func _dbg_script() -> void:
 	await get_tree().create_timer(1.2).timeout
 	await _dbg_snap("a_idle")
-	_place_card(24)
-	_place_card(16)
-	_place_card(0)
+	for want in [0, 1, 2]:
+		for i in deck.size():
+			if int((deck[i] as Dictionary)["ring"]) == want:
+				_place_card(i)
+				break
 	await get_tree().create_timer(0.4).timeout
 	await _dbg_snap("b_placed")
 	_start_spin()
