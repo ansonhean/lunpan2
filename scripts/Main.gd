@@ -24,6 +24,7 @@ const SLOT_D := [18.0, 16.0, 15.0]
 
 # ---------------- 运行时 ----------------
 var font: Font
+var text_soft := 0.85                # 文字柔化 0..1
 var qual := 1                          # 0 像素 / 1 中间 / 2 清晰
 var tex_ptr: Texture2D
 var tex_grid: Texture2D
@@ -132,6 +133,7 @@ func _apply_quality() -> void:
 		win.content_scale_mode = Window.CONTENT_SCALE_MODE_CANVAS_ITEMS
 	win.content_scale_aspect = Window.CONTENT_SCALE_ASPECT_KEEP
 	font = _load_font(qual == 2)
+	text_soft = 0.0 if (qual == 0 or qual == 2) else 0.85
 	queue_redraw()
 
 func _load_font(crisp: bool = false) -> Font:
@@ -748,13 +750,24 @@ func _draw_reveal() -> void:
 
 # ================= 文本 =================
 func _txt(x: float, y: float, s: String, size: int, col: Color) -> void:
-	draw_string(font, Vector2(x, y), s, HORIZONTAL_ALIGNMENT_LEFT, -1, size, col)
+	_draw_txt(Vector2(x, y), s, HORIZONTAL_ALIGNMENT_LEFT, -1.0, size, col)
 
 func _txt_c(cx: float, y: float, s: String, size: int, col: Color, w: float = 420.0) -> void:
-	draw_string(font, Vector2(cx - w * 0.5, y), s, HORIZONTAL_ALIGNMENT_CENTER, w, size, col)
+	_draw_txt(Vector2(cx - w * 0.5, y), s, HORIZONTAL_ALIGNMENT_CENTER, w, size, col)
 
 func _txt_r(rx: float, y: float, s: String, size: int, col: Color, w: float = 120.0) -> void:
-	draw_string(font, Vector2(rx - w, y), s, HORIZONTAL_ALIGNMENT_RIGHT, w, size, col)
+	_draw_txt(Vector2(rx - w, y), s, HORIZONTAL_ALIGNMENT_RIGHT, w, size, col)
+
+# 文字柔化：叠几层亚像素偏移的低透明度副本，模拟轻微模糊
+func _draw_txt(pos: Vector2, s: String, al: int, w: float, size: int, col: Color) -> void:
+	if text_soft > 0.01:
+		var d: float = 0.55 * text_soft
+		var oc := Color(col.r, col.g, col.b, col.a * 0.36)
+		draw_string(font, pos + Vector2(d, 0.0), s, al, w, size, oc)
+		draw_string(font, pos + Vector2(0.0, d), s, al, w, size, oc)
+		draw_string(font, pos + Vector2(-d * 0.6, d * 0.6), s, al, w, size, oc)
+		col = Color(col.r, col.g, col.b, col.a * 0.82)
+	draw_string(font, pos, s, al, w, size, col)
 
 # ================= 逻辑 =================
 func _weapon_by_uid(uid: int) -> Dictionary:
@@ -988,6 +1001,12 @@ func _unhandled_input(e: InputEvent) -> void:
 			qual = (qual + 1) % 3
 			_apply_quality()
 			_flash_toast("画质：%s" % ["像素", "中间", "清晰"][qual])
+		elif e.keycode == KEY_BRACKETLEFT:
+			text_soft = clampf(text_soft - 0.15, 0.0, 1.8)
+			_flash_toast("文字柔化 %d%%" % int(text_soft * 100.0))
+		elif e.keycode == KEY_BRACKETRIGHT:
+			text_soft = clampf(text_soft + 0.15, 0.0, 1.8)
+			_flash_toast("文字柔化 %d%%" % int(text_soft * 100.0))
 		elif e.keycode == KEY_F11 or e.keycode == KEY_F:
 			_toggle_fullscreen()
 	if e is InputEventMouseButton and e.pressed:
