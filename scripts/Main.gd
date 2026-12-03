@@ -46,6 +46,7 @@ var angles := [0.0, 0.0, 0.0]
 var spin_t := 0.0
 const SPIN_DUR := [2.6, 3.4, 4.2]   # 外/中/内，参考 SwordRain 版
 const SPIN_OFF := [0.0, 0.35, 0.7]  # 三层错峰启动
+const IDLE_SPD := [0.013, -0.022, 0.038]  # 待机空转：外慢、中反、内快
 var spin_from := [0.0, 0.0, 0.0]
 var spin_to := [0.0, 0.0, 0.0]
 var hit := [-1, -1, -1]
@@ -278,8 +279,9 @@ func _process(delta: float) -> void:
 	elif state == 2:
 		reveal_t += delta
 	else:
+		# 待机时三层各自空转：不同速度 + 中间层反向，做出层次/视差感
 		for k in 3:
-			angles[k] = fposmod(angles[k] + delta * 0.02, TAU)
+			angles[k] = fposmod(angles[k] + delta * float(IDLE_SPD[k]), TAU)
 	# 弹簧指针：轮子转得越快，指针被铆钉顶开越多；停下后回弹、抖动
 	var wsum := 0.0
 	for k in 3:
