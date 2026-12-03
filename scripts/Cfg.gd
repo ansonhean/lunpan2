@@ -108,7 +108,7 @@ static func describe(e: Dictionary) -> String:
 	if e.has("spd"):  parts.append("攻速 +%.2f" % e["spd"])
 	if e.has("crit"): parts.append("暴击 +%d%%" % e["crit"])
 	if e.has("hit"):  parts.append("命中 +%d%%" % e["hit"])
-	if e.has("rate"): parts.append("成功率 +%d%%" % e["rate"])
+	if e.has("rate"): parts.append("跳级 +%d%%" % e["rate"])
 	return " / ".join(parts)
 
 # ---------- 武器：8 把 ----------
@@ -148,12 +148,12 @@ static var STR := {
 		"master": "主锻位", "empty": "空",
 		"base": "基础", "rate": "成功率", "predict": "预测",
 		"hit": "命中", "miss": "未命中", "win": "炼金成功", "lose": "炼金失败",
-		"consumed": "已消耗", "kept": "武器保留", "added": "新武器已入库",
+		"consumed": "已消耗", "kept": "武器保留", "added": "新武器已入库", "quality": "品质", "jump_ok": "跳级成功", "merged": "4 把武器已熔合",
 		"dmg": "伤害", "spd": "攻速", "crit": "暴击", "hitrate": "命中",
 		"click_cont": "点击任意处继续", "hint": "点符文放入对应色环 · 点环上符文取回 · 点武器设为主锻位",
-		"need_master": "请先在武器栏选一把主锻位武器", "empty_ring": "轮盘为空，请先放入符文", "page": "页",
+		"need4": "中心需要 4 把武器才能炼金", "need4_btn": "放入 4 把武器", "empty_ring": "轮盘为空，请先放入符文", "page": "页",
 		"legend": "传说", "epic": "史诗", "rare": "稀有", "common": "普通",
-		"difficulty": "稀有度 · 基础成功率", "no_deck": "背包已空", "all": "全部", "gold_ring": "金", "red_ring": "红", "blue_ring": "蓝",
+		"difficulty": "稀有度 · 跳级概率", "no_deck": "背包已空", "all": "全部", "gold_ring": "金", "red_ring": "红", "blue_ring": "蓝",
 		"imprint": "符文印记", "rune_bonus": "符文加成", "rune_none": "无", "runes_bag": "符文",
 	},
 	"en": {
@@ -164,12 +164,12 @@ static var STR := {
 		"master": "Master", "empty": "Empty",
 		"base": "Base", "rate": "Rate", "predict": "Est",
 		"hit": "HIT", "miss": "MISS", "win": "SUCCESS", "lose": "FIZZLE",
-		"consumed": "consumed", "kept": "weapon kept", "added": "new weapon forged",
+		"consumed": "consumed", "kept": "weapon kept", "added": "new weapon forged", "quality": "QUALITY", "jump_ok": "TIER UP", "merged": "4 weapons merged",
 		"dmg": "DMG", "spd": "SPD", "crit": "CRIT", "hitrate": "ACC",
 		"click_cont": "CLICK TO CONTINUE", "hint": "Click a rune to slot it · click a slotted rune to take it back",
-		"need_master": "Pick a master weapon first", "empty_ring": "Wheel is empty - slot some runes", "page": "",
+		"need4": "Need 4 weapons in the center", "need4_btn": "NEED 4 WEAPONS", "empty_ring": "Wheel is empty - slot some runes", "page": "",
 		"legend": "Legend", "epic": "Epic", "rare": "Rare", "common": "Common",
-		"difficulty": "RARITY · BASE RATE", "no_deck": "BAG EMPTY", "all": "ALL", "gold_ring": "GOLD", "red_ring": "RED", "blue_ring": "BLUE",
+		"difficulty": "RARITY · JUMP RATE", "no_deck": "BAG EMPTY", "all": "ALL", "gold_ring": "GOLD", "red_ring": "RED", "blue_ring": "BLUE",
 		"imprint": "RUNE MARKS", "rune_bonus": "Rune bonus", "rune_none": "none", "runes_bag": "RUNES",
 	},
 }

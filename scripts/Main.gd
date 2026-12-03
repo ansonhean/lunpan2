@@ -537,7 +537,7 @@ func _draw_hud() -> void:
 	_txt_c(W * 0.5, 12, Cfg.T("title"), 11, Cfg.PAL["gold_lt"], 200)
 	var counts := "%s %d/4   %s %d   %s %d" % [Cfg.T("gear"), equipped.size(), Cfg.T("cards"), deck.size(), Cfg.T("forges"), forges]
 	_txt(8, 12, counts, 9, Cfg.PAL["cream"].darkened(0.18))
-	var s2 := "%s %d%%   %s %d" % [Cfg.T("best"), best, Cfg.T("combo"), combo]
+	var s2 := "%s %s   %s %d" % [Cfg.T("best"), Cfg.RARITY[clampi(best, 0, 3)], Cfg.T("combo"), combo]
 	_txt_r(632, 12, s2, 9, Cfg.PAL["cream"].darkened(0.18), 170)
 
 # ---------------- 面板 ----------------
@@ -688,7 +688,7 @@ func _draw_deck() -> void:
 
 func _short(s: String) -> String:
 	var p: String = s
-	for k in ["伤害 ", "攻速 ", "暴击 ", "命中 ", "成功率 "]:
+	for k in ["伤害 ", "攻速 ", "暴击 ", "命中 ", "成功率 ", "跳级 "]:
 		p = p.replace(k, "")
 	p = p.replace(" / ", "  ")
 	return p
@@ -710,6 +710,8 @@ func _draw_bottom() -> void:
 	draw_rect(Rect2(b.position + Vector2(2, 2), Vector2(b.size.x - 4, 3)), base.lightened(0.28))
 	draw_rect(b, Cfg.PAL["ink"], false, 2)
 	var label: String = Cfg.T("start") if state == 0 else Cfg.T("spinning")
+	if state == 0 and equipped.size() < 4:
+		label = Cfg.T("need4_btn")
 	_txt_c(b.position.x + b.size.x * 0.5, b.position.y + 19, label, 14, Cfg.PAL["ink"] if not busy else Cfg.PAL["cream2"], b.size.x)
 	hot.append({"r": b, "k": "start"})
 
@@ -717,17 +719,22 @@ func _draw_bottom() -> void:
 	_plate(rr, false)
 	_txt(rr.position.x + 8, rr.position.y + 10, Cfg.T("difficulty"), 7, Cfg.PAL["cream2"].darkened(0.35))
 	var mx: int = -1
-	if master_uid >= 0:
-		var mw := _weapon_by_uid(master_uid)
-		if not mw.is_empty():
-			mx = Cfg.BASE_RATE[mw["r"]]
+	var mr_now: int = 3
+	for uid in equipped:
+		var ww := _weapon_by_uid(uid)
+		if not ww.is_empty():
+			mr_now = mini(mr_now, int(ww["r"]))
+	if equipped.size() >= 4:
+		mx = Cfg.BASE_RATE[mr_now]
+	else:
+		mr_now = -1
 	var chip_w := 80.0
 	for i in 4:
 		var x: float = rr.position.x + 4 + i * chip_w
 		var y: float = rr.position.y + 23
 		draw_circle(Vector2(x + 3, y - 3), 2.5, Cfg.RARITY_COL[i])
 		_txt(x + 9, y, Cfg.RARITY[i], 8, (Cfg.RARITY_COL[i] as Color).lightened(0.25))
-		var hi: bool = (mx == Cfg.BASE_RATE[i])
+		var hi: bool = (mx == Cfg.BASE_RATE[i] and mr_now >= 0)
 		_txt_r(x + chip_w - 10, y, "%d%%" % Cfg.BASE_RATE[i], 9, Cfg.PAL["cream"] if hi else Cfg.PAL["cream2"].darkened(0.35), 30)
 
 # ---------------- 结算面板 ----------------
@@ -744,7 +751,7 @@ func _draw_reveal() -> void:
 	# 标题带
 	draw_rect(Rect2(r.position, Vector2(r.size.x, 26)), tc.darkened(0.62))
 	draw_rect(Rect2(r.position + Vector2(0, 26), Vector2(r.size.x, 1)), tc.darkened(0.2))
-	_txt_c(W * 0.5, r.position.y + 18, Cfg.T("win") if win else Cfg.T("lose"), 15, tc)
+	_txt_c(W * 0.5, r.position.y + 18, Cfg.T("jump_ok") if reveal.get("jump", false) else (Cfg.T("win") if win else Cfg.T("lose")), 15, tc)
 	_txt_r(r.end.x - 10, r.position.y + 18, "ALCHEMY", 7, tc.darkened(0.35), 90)
 
 	var wd: Dictionary = reveal.get("weapon", {})
@@ -823,10 +830,16 @@ func _draw_reveal() -> void:
 	draw_rect(Rect2(r.position.x + 14, by - 16, r.size.x - 28, 1), Cfg.PAL["ink2"])
 	var base_i: int = reveal.get("base", 0)
 	var add_i: int = reveal.get("add", 0)
-	_txt(r.position.x + 14, by, Cfg.T("rate"), 9, Cfg.PAL["cream2"].darkened(0.2))
-	_txt(r.position.x + 62, by, "%s %d%%" % [Cfg.T("base"), base_i], 10, Cfg.PAL["cream"])
-	_txt(r.position.x + 146, by, "%s +%d%%" % [Cfg.T("hit"), add_i], 10, Color(0.55, 0.85, 1.0))
-	_txt(r.position.x + 236, by, "= %d%%" % (base_i + add_i), 15, Cfg.PAL["gold_lt"])
+	var jp: bool = reveal.get("jump", false)
+	var mr_i: int = int(reveal.get("mr", 0))
+	var nr_i: int = int(reveal.get("nr", 0))
+	var nuse: int = int(reveal.get("nuse", 4))
+	_txt(r.position.x + 14, by, Cfg.T("quality"), 9, Cfg.PAL["cream2"].darkened(0.2))
+	_txt(r.position.x + 52, by, "%s ×%d" % [Cfg.RARITY[mr_i], nuse], 10, (Cfg.RARITY_COL[mr_i] as Color).lightened(0.25))
+	_txt(r.position.x + 132, by, "→", 11, Cfg.PAL["cream2"].darkened(0.2))
+	_txt(r.position.x + 152, by, Cfg.RARITY[nr_i], 15, (Cfg.RARITY_COL[nr_i] as Color).lightened(0.25))
+	if jp:
+		_txt(r.position.x + 216, by, "JUMP +1", 9, Cfg.PAL["gold_lt"])
 
 	var note: String = Cfg.T("added") if win else ("%s · %s" % [Cfg.T("miss"), Cfg.T("kept")])
 	_txt(r.position.x + 14, r.end.y - 14, note, 9, Cfg.PAL["green"].lightened(0.35) if win else Cfg.PAL["red_lt"].darkened(0.05))
@@ -859,7 +872,7 @@ func _draw_rune_marks(o: Vector2, runes: Array) -> void:
 	# 符文印记：竖排 3 个圈（空圈 = 未镶嵌）
 	for i in 3:
 		var p := o + Vector2(0, i * 9.0)
-		draw_circle(p, 4.4, Cfg.PAL["ink"])
+		draw_circle(p, 4.4, Color(0.09, 0.05, 0.13, 0.55))
 		if i < runes.size():
 			var c: Color = Cfg.PAL[Cfg.RING_COL[int((runes[i] as Dictionary)["ring"])]]
 			draw_arc(p, 3.5, 0.0, TAU, 16, c, 2.0, true)
@@ -981,60 +994,69 @@ func _on_spin_end() -> void:
 		spd += float(e.get("spd", 0.0))
 		crit += int(e.get("crit", 0))
 		add += int(e.get("rate", 0))
-
-	var mw := _weapon_by_uid(master_uid)
-	var base_i: int = Cfg.BASE_RATE[mw["r"]] if not mw.is_empty() else 30
-	best = maxi(best, base_i + add)
-	var win := randi_range(1, 100) <= base_i + add
-	if _dbg_win:
-		win = true
-
 	for rk in 3:
 		rings[rk][hit[rk]] = {}
 
-	var out_w: Dictionary = {}
-	var ddmg := 0.0
-	var dspd := 0.0
-	var dcrit := 0.0
-	if win:
-		var rar := Cfg.rarity_of_roll(randf())
-		var mult: float = [1.0, 1.35, 1.8, 2.6][rar]
-		var nd := int(round((float(mw["dmg"]) + float(dmg)) * mult))
-		var ns := snappedf(float(mw["spd"]) + spd, 0.01)
-		var nc := clampi(int(mw["crit"]) + crit, 5, 95)
-		var nrunes: Array = (mw.get("runes", []) as Array).duplicate()
-		nrunes.append_array(last_hit_cards)
-		out_w = {
-			"uid": 1000 + forges, "n": Cfg.forge_name(mw["cat"], rar), "cat": mw["cat"],
-			"r": rar, "dmg": nd, "spd": ns, "crit": nc,
-			"runes": nrunes,
-		}
-		vault.append(out_w)
+	# ---- 4 把武器 → 品质（必定升 1 档，有概率升 2 档）----
+	var ws: Array = []
+	for uid in equipped:
+		var w := _weapon_by_uid(uid)
+		if not w.is_empty():
+			ws.append(w)
+	var mw := _weapon_by_uid(master_uid)
+	if mw.is_empty() and not ws.is_empty():
+		mw = ws[0]
+	if ws.is_empty():
+		mw = {}
+	var mr := 3
+	var base_w: Dictionary = mw
+	for w in ws:
+		mr = mini(mr, int(w["r"]))
+		if int(w["dmg"]) > int(base_w.get("dmg", 0)):
+			base_w = w
+	var jump_p: float = clampf(float(Cfg.BASE_RATE[mr]) / 100.0 + float(add) / 100.0, 0.0, 0.95)
+	var jumped: bool = randf() < jump_p and mr < 3
+	var nr: int = mini(3, mr + 1 + (1 if jumped else 0))
+	var delta: int = nr - mr
+	var mult: float = pow(1.35, float(delta))
+	var nd: int = int(round(float(base_w.get("dmg", 0)) * mult)) + dmg
+	var ns: float = snappedf(float(base_w.get("spd", 0.0)) * mult + spd, 0.01)
+	var nc: int = clampi(int(round(float(base_w.get("crit", 0)) * (1.0 + 0.22 * float(delta)))) + crit, 5, 95)
+	var nrunes: Array = (base_w.get("runes", []) as Array).duplicate()
+	nrunes.append_array(last_hit_cards)
+	var out_w := {
+		"uid": 1000 + forges, "n": Cfg.forge_name(str(base_w.get("cat", "短枪")), nr),
+		"cat": str(base_w.get("cat", "短枪")), "r": nr,
+		"dmg": nd, "spd": ns, "crit": nc, "runes": nrunes,
+	}
+	for w in ws:
 		for i in vault.size():
-			if vault[i]["uid"] == master_uid:
+			if int(vault[i]["uid"]) == int(w["uid"]):
 				vault.remove_at(i)
 				break
-		equipped.erase(master_uid)
-		master_uid = out_w["uid"]
-		_equip_to_center(master_uid)
-		ddmg = float(nd) - float(mw["dmg"])
-		dspd = ns - float(mw["spd"])
-		dcrit = float(nc) - float(mw["crit"])
-		forges += 1
-		combo += 1
-		flash = 1.0
-		shake = 1.0
-		_burst()
-		_sfx_later("jackpot%d" % rar, 0.34)
-	else:
-		combo = 0
-		_sfx_later("deny", 0.34)
+	equipped.clear()
+	vault.append(out_w)
+	master_uid = out_w["uid"]
+	_equip_to_center(master_uid)
+	best = maxi(best, nr)
+	forges += 1
+	combo += 1
+	flash = 1.0
+	shake = 1.0
+	_burst()
+	_sfx_later("jackpot%d" % nr, 0.34)
+	var win := true
+	var ddmg := float(nd) - float(base_w.get("dmg", 0))
+	var dspd: float = ns - float(base_w.get("spd", 0.0))
+	var dcrit: float = float(nc) - float(base_w.get("crit", 0))
 
 	reveal = {
-		"win": win, "weapon": out_w if win else mw, "base": base_i, "add": add,
+		"win": win, "jump": jumped, "weapon": out_w, "nuse": ws.size(),
+		"mr": mr, "nr": nr, "jump_p": jump_p,
 		"ddmg": ddmg, "dspd": dspd, "dcrit": dcrit,
 		"rdmg": dmg, "rspd": spd, "rcrit": crit,
 	}
+
 	reveal_t = 0.0
 	state = 2
 	_save()
