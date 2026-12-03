@@ -31,7 +31,7 @@ static var RING_COL := ["gold", "red", "blue"]
 
 static var RARITY := ["普通", "稀有", "史诗", "传说"]
 static var RARITY_EN := ["Common", "Rare", "Epic", "Legend"]
-static var RARITY_COL := [Color("#9AA0AE"), Color("#4C8FCB"), Color("#8A6AC0"), Color("#E8BB4A")]
+static var RARITY_COL := [Color("#9AA0AE"), Color("#4C8FCB"), Color("#C24A38"), Color("#F0C24A")]
 static var BASE_RATE := [30, 30, 20, 10]
 
 # ---------- 卡牌：金16 / 红8 / 蓝4 = 28 张 ----------
@@ -92,6 +92,16 @@ static func build_deck() -> Array:
 			uid += 1
 	return out
 
+static var _deck_cache: Array = []
+
+static func deck_by_id(id: int) -> Dictionary:
+	if _deck_cache.is_empty():
+		_deck_cache = build_deck()
+	for c in _deck_cache:
+		if int(c["id"]) == id:
+			return c
+	return {}
+
 static func describe(e: Dictionary) -> String:
 	var parts: Array = []
 	if e.has("dmg"):  parts.append("伤害 +%d" % e["dmg"])
@@ -143,7 +153,7 @@ static var STR := {
 		"click_cont": "点击任意处继续", "hint": "点符文放入对应色环 · 点环上符文取回 · 点武器设为主锻位",
 		"need_master": "请先在武器栏选一把主锻位武器", "empty_ring": "轮盘为空，请先放入符文", "page": "页",
 		"legend": "传说", "epic": "史诗", "rare": "稀有", "common": "普通",
-		"difficulty": "稀有度 · 基础成功率", "no_deck": "背包已空",
+		"difficulty": "稀有度 · 基础成功率", "no_deck": "背包已空", "all": "全部", "gold_ring": "金", "red_ring": "红", "blue_ring": "蓝",
 		"imprint": "符文印记", "rune_bonus": "符文加成", "rune_none": "无", "runes_bag": "符文",
 	},
 	"en": {
@@ -159,7 +169,7 @@ static var STR := {
 		"click_cont": "CLICK TO CONTINUE", "hint": "Click a rune to slot it · click a slotted rune to take it back",
 		"need_master": "Pick a master weapon first", "empty_ring": "Wheel is empty - slot some runes", "page": "",
 		"legend": "Legend", "epic": "Epic", "rare": "Rare", "common": "Common",
-		"difficulty": "RARITY · BASE RATE", "no_deck": "BAG EMPTY",
+		"difficulty": "RARITY · BASE RATE", "no_deck": "BAG EMPTY", "all": "ALL", "gold_ring": "GOLD", "red_ring": "RED", "blue_ring": "BLUE",
 		"imprint": "RUNE MARKS", "rune_bonus": "Rune bonus", "rune_none": "none", "runes_bag": "RUNES",
 	},
 }

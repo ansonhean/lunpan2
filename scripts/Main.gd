@@ -39,6 +39,10 @@ var master_uid := -1
 
 var deck_page := 0
 var vault_page := 0
+var vault_filter := -1   # -1 全部 / 0..3 稀有度
+var reset_armed := false
+var reset_t := 0.0
+var deck_filter := -1    # -1 全部 / 0 金 / 1 红 / 2 蓝
 
 var t := 0.0
 var state := 0
@@ -119,6 +123,9 @@ func _ready() -> void:
 	deck = []
 	for c in Cfg.build_deck():
 		deck.append(c)
+	if _load():
+		pass
+
 
 	var bw := _bake_rings()
 	base_tex = bw[0]
@@ -232,6 +239,10 @@ func _process(delta: float) -> void:
 	t += delta
 	if toast_t > 0.0:
 		toast_t -= delta
+	if reset_armed:
+		reset_t -= delta
+		if reset_t <= 0.0:
+			reset_armed = false
 	flash = maxf(0.0, flash - delta * 2.2)
 	shake = maxf(0.0, shake - delta * 3.0)
 	if state == 1:
@@ -550,17 +561,36 @@ func _draw_vault() -> void:
 	_txt(r.position.x + 8, r.position.y + 14, Cfg.T("vault"), 12, Cfg.PAL["gold_lt"])
 	_txt_r(r.end.x - 8, r.position.y + 14, str(vault.size()), 10, Cfg.PAL["cream2"], 40)
 
+	# 稀有度筛选
+	var fnames: Array = [Cfg.T("all"), Cfg.RARITY[0], Cfg.RARITY[1], Cfg.RARITY[2], Cfg.RARITY[3]]
+	var fcols: Array = [Cfg.PAL["gold_lt"], Cfg.RARITY_COL[0], Cfg.RARITY_COL[1], Cfg.RARITY_COL[2], Cfg.RARITY_COL[3]]
+	var fw: float = (r.size.x - 16.0 - 12.0) / 5.0
+	for i in 5:
+		var v: int = i - 1
+		var cr := Rect2(r.position.x + 8 + i * (fw + 3.0), r.position.y + 19, fw, 11)
+		var on: bool = vault_filter == v
+		var fc: Color = fcols[i]
+		draw_rect(cr, fc.darkened(0.42) if on else Cfg.PAL["panel2"])
+		draw_rect(cr, fc if on else Cfg.PAL["ink2"], false, 1)
+		_txt_c(cr.position.x + fw * 0.5, cr.position.y + 9, fnames[i], 7, Cfg.PAL["ink"] if on else Cfg.PAL["cream2"].darkened(0.12), fw)
+		hot.append({"r": cr, "k": "vfilter", "v": v})
+
+	var list: Array = []
+	for i in vault.size():
+		if vault_filter < 0 or int(vault[i]["r"]) == vault_filter:
+			list.append(i)
 	var per := 8
-	var pages: int = maxi(1, int(ceil(vault.size() / float(per))))
+	var pages: int = maxi(1, int(ceil(list.size() / float(per))))
 	vault_page = clampi(vault_page, 0, pages - 1)
 	var gx := r.position.x + 8
-	var gy := r.position.y + 20
+	var gy := r.position.y + 34
 	var cw := 65.0
-	var ch := 58.0
+	var ch := 50.0
 	for idx in per:
-		var vi: int = vault_page * per + idx
-		if vi >= vault.size():
+		var li: int = vault_page * per + idx
+		if li >= list.size():
 			break
+		var vi: int = list[li]
 		var wd: Dictionary = vault[vi]
 		var col: int = idx % 4
 		var row: int = idx / 4
@@ -575,18 +605,32 @@ func _draw_vault() -> void:
 		draw_rect(Rect2(cr.position, Vector2(cw, 2)), rc)
 		draw_rect(Rect2(cr.position + Vector2(0, 2), Vector2(2, ch - 2)), rc.darkened(0.25))
 		var ic := Art.weapon_icon(wd["cat"], rk)
-		draw_texture_rect(ic, Rect2(cr.position + Vector2(cw * 0.5 - 14, 4), Vector2(28, 28)), false)
-		# 符文印记：左上角一排彩色小菱形
-		if wd.has("runes") and not (wd["runes"] as Array).is_empty():
-			_draw_rune_marks(cr.position + Vector2(5, 7), wd["runes"])
-		_txt_c(cr.position.x + cw * 0.5, cr.position.y + 42, wd["n"], 9, Cfg.PAL["cream"], cw)
-		_txt_c(cr.position.x + cw * 0.5, cr.position.y + 53, "%s·伤%d" % [Cfg.RARITY[rk], wd["dmg"]], 7, rc.lightened(0.35), cw)
+		draw_texture_rect(ic, Rect2(cr.position + Vector2(cw * 0.5 - 13, 1), Vector2(26, 26)), false)
+		_draw_rune_marks(cr.position + Vector2(7, 8), wd.get("runes", []))
+		_txt_c(cr.position.x + cw * 0.5, cr.position.y + 36, wd["n"], 9, Cfg.PAL["cream"], cw)
+		_txt_c(cr.position.x + cw * 0.5, cr.position.y + 45, "%s·伤%d" % [Cfg.RARITY[rk], wd["dmg"]], 7, rc.lightened(0.35), cw)
 		hot.append({"r": cr, "k": "wep", "uid": wd["uid"]})
 
-	if pages > 1:
-		_txt_r(r.end.x - 8, r.end.y - 5, "%d/%d" % [vault_page + 1, pages], 8, Cfg.PAL["cream2"].darkened(0.3), 60)
+	vault_page = _draw_pager(r, vault_page, pages, "vpage")
 
-# ---------------- 卡牌背包 ----------------
+func _draw_pager(r: Rect2, page: int, pages: int, kind: String) -> int:
+	if pages <= 1:
+		return page
+	var y: float = r.end.y - 7
+	var lr := Rect2(r.position.x + 6, y - 7, 13, 10)
+	var rr2 := Rect2(r.end.x - 19, y - 7, 13, 10)
+	draw_rect(lr, Cfg.PAL["panel2"])
+	draw_rect(lr, Cfg.PAL["ink2"], false, 1)
+	draw_rect(rr2, Cfg.PAL["panel2"])
+	draw_rect(rr2, Cfg.PAL["ink2"], false, 1)
+	_txt_c(lr.position.x + 6.5, y, "<", 8, Cfg.PAL["cream2"])
+	_txt_c(rr2.position.x + 6.5, y, ">", 8, Cfg.PAL["cream2"])
+	_txt_c(r.position.x + r.size.x * 0.5, y, "%d/%d" % [page + 1, pages], 8, Cfg.PAL["cream2"].darkened(0.1))
+	hot.append({"r": lr, "k": kind, "d": -1})
+	hot.append({"r": rr2, "k": kind, "d": 1})
+	return page
+
+# ---------------- 符文背包 ----------------
 func _deck_rect() -> Rect2:
 	return Rect2(340, 171, 288, 151)
 
@@ -596,33 +640,51 @@ func _draw_deck() -> void:
 	_txt(r.position.x + 8, r.position.y + 14, Cfg.T("deck"), 12, Cfg.PAL["gold_lt"])
 	_txt_r(r.end.x - 8, r.position.y + 14, str(deck.size()), 10, Cfg.PAL["cream2"], 40)
 
+	# 色环筛选
+	var fnames: Array = [Cfg.T("all"), Cfg.T("gold_ring"), Cfg.T("red_ring"), Cfg.T("blue_ring")]
+	var fcols: Array = [Cfg.PAL["gold_lt"], Cfg.PAL["gold"], Cfg.PAL["red"], Cfg.PAL["blue"]]
+	var fw: float = (r.size.x - 16.0 - 9.0) / 4.0
+	for i in 4:
+		var v: int = i - 1
+		var cr := Rect2(r.position.x + 8 + i * (fw + 3.0), r.position.y + 19, fw, 11)
+		var on: bool = deck_filter == v
+		var fc: Color = fcols[i]
+		draw_rect(cr, fc.darkened(0.42) if on else Cfg.PAL["panel2"])
+		draw_rect(cr, fc if on else Cfg.PAL["ink2"], false, 1)
+		_txt_c(cr.position.x + fw * 0.5, cr.position.y + 9, fnames[i], 7, Cfg.PAL["ink"] if on else Cfg.PAL["cream2"].darkened(0.12), fw)
+		hot.append({"r": cr, "k": "dfilter", "v": v})
+
+	var list: Array = []
+	for i in deck.size():
+		if deck_filter < 0 or int(deck[i]["ring"]) == deck_filter:
+			list.append(i)
 	var per := 10
-	var pages: int = maxi(1, int(ceil(deck.size() / float(per))))
+	var pages: int = maxi(1, int(ceil(list.size() / float(per))))
 	deck_page = clampi(deck_page, 0, pages - 1)
 	var gx := r.position.x + 8
-	var gy := r.position.y + 20
+	var gy := r.position.y + 34
 	var cw := 51.0
-	var ch := 56.0
+	var ch := 50.0
 	for idx in per:
-		var ci: int = deck_page * per + idx
-		if ci >= deck.size():
+		var li: int = deck_page * per + idx
+		if li >= list.size():
 			break
+		var ci: int = list[li]
 		var card: Dictionary = deck[ci]
 		var col: int = idx % 5
 		var row: int = idx / 5
-		var cr := Rect2(gx + col * (cw + 3.4), gy + row * (ch + 6.0), cw, ch)
+		var cr := Rect2(gx + col * (cw + 3.4), gy + row * (ch + 4.0), cw, ch)
 		var rc: Color = Cfg.PAL[Cfg.RING_COL[card["ring"]]]
 		draw_rect(cr, Cfg.PAL["panel2"])
 		draw_rect(cr, rc.darkened(0.35), false, 1)
 		draw_rect(Rect2(cr.position, Vector2(cw, 2)), rc)
 		var ic := Art.card_icon(card["ring"], card["g"])
-		draw_texture_rect(ic, Rect2(cr.position + Vector2(cw * 0.5 - 11, 4), Vector2(22, 22)), false)
-		_txt_c(cr.position.x + cw * 0.5, cr.position.y + 40, card["n"], 8, Cfg.PAL["cream"], cw)
-		_txt_c(cr.position.x + cw * 0.5, cr.position.y + 50, _short(card["desc"]), 6, Cfg.PAL["cream2"].darkened(0.32), cw)
+		draw_texture_rect(ic, Rect2(cr.position + Vector2(cw * 0.5 - 10, 4), Vector2(20, 20)), false)
+		_txt_c(cr.position.x + cw * 0.5, cr.position.y + 35, card["n"], 8, Cfg.PAL["cream"], cw)
+		_txt_c(cr.position.x + cw * 0.5, cr.position.y + 44, _short(card["desc"]), 6, Cfg.PAL["cream2"].darkened(0.32), cw)
 		hot.append({"r": cr, "k": "card", "idx": ci})
 
-	if pages > 1:
-		_txt_r(r.end.x - 8, r.end.y - 5, "%d/%d" % [deck_page + 1, pages], 8, Cfg.PAL["cream2"].darkened(0.3), 60)
+	deck_page = _draw_pager(r, deck_page, pages, "dpage")
 
 func _short(s: String) -> String:
 	var p: String = s
@@ -664,7 +726,7 @@ func _draw_bottom() -> void:
 		var x: float = rr.position.x + 4 + i * chip_w
 		var y: float = rr.position.y + 23
 		draw_circle(Vector2(x + 3, y - 3), 2.5, Cfg.RARITY_COL[i])
-		_txt(x + 9, y, Cfg.RARITY[i], 8, Cfg.PAL["cream2"])
+		_txt(x + 9, y, Cfg.RARITY[i], 8, (Cfg.RARITY_COL[i] as Color).lightened(0.25))
 		var hi: bool = (mx == Cfg.BASE_RATE[i])
 		_txt_r(x + chip_w - 10, y, "%d%%" % Cfg.BASE_RATE[i], 9, Cfg.PAL["cream"] if hi else Cfg.PAL["cream2"].darkened(0.35), 30)
 
@@ -794,19 +856,16 @@ func _draw_txt(pos: Vector2, s: String, al: int, w: float, size: int, col: Color
 
 # ================= 逻辑 =================
 func _draw_rune_marks(o: Vector2, runes: Array) -> void:
-	# 符文印记：一排小菱形，颜色对应符文所在色环
-	for i in mini(runes.size(), 3):
-		var c: Color = Cfg.PAL[Cfg.RING_COL[(runes[i] as Dictionary)["ring"]]]
-		var p := o + Vector2(i * 6.0, 0.0)
-		var h := 2.3
-		var pts := PackedVector2Array([
-			p + Vector2(0, -h), p + Vector2(h, 0), p + Vector2(0, h), p + Vector2(-h, 0),
-		])
-		var outline := PackedVector2Array()
-		for q in pts:
-			outline.append(p + (q - p) * 1.45)
-		draw_colored_polygon(outline, Cfg.PAL["ink"])
-		draw_colored_polygon(pts, c)
+	# 符文印记：竖排 3 个圈（空圈 = 未镶嵌）
+	for i in 3:
+		var p := o + Vector2(0, i * 9.0)
+		draw_circle(p, 4.4, Cfg.PAL["ink"])
+		if i < runes.size():
+			var c: Color = Cfg.PAL[Cfg.RING_COL[int((runes[i] as Dictionary)["ring"])]]
+			draw_arc(p, 3.5, 0.0, TAU, 16, c, 2.0, true)
+			draw_circle(p, 1.3, c)
+		else:
+			draw_arc(p, 3.4, 0.0, TAU, 16, Color(0.62, 0.56, 0.72, 0.55), 1.0, true)
 
 func _weapon_by_uid(uid: int) -> Dictionary:
 	for w in vault:
@@ -819,6 +878,7 @@ func _equip_to_center(uid: int) -> void:
 		equipped.append(uid)
 	else:
 		equipped[3] = uid
+	_save()
 
 func _place_card(idx: int) -> void:
 	if state != 0 or idx < 0 or idx >= deck.size():
@@ -831,6 +891,7 @@ func _place_card(idx: int) -> void:
 			deck.remove_at(idx)
 			deck_page = clampi(deck_page, 0, maxi(0, int(ceil(deck.size() / 12.0)) - 1))
 			_play("place")
+			_save()
 			return
 	_flash_toast("该色环已满")
 	_play("deny")
@@ -842,6 +903,7 @@ func _take_card(rk: int, i: int) -> void:
 	rings[rk][i] = {}
 	deck.append(card)
 	_play("take")
+	_save()
 
 func _flash_toast(s: String) -> void:
 	toast = s
@@ -975,6 +1037,7 @@ func _on_spin_end() -> void:
 	}
 	reveal_t = 0.0
 	state = 2
+	_save()
 
 func _burst() -> void:
 	rays = 1.0
@@ -1053,6 +1116,13 @@ func _unhandled_input(e: InputEvent) -> void:
 			_flash_toast("文字柔化 %d%%" % int(text_soft * 100.0))
 		elif e.keycode == KEY_F11 or e.keycode == KEY_F:
 			_toggle_fullscreen()
+		elif e.keycode == KEY_R:
+			if reset_armed:
+				_reset_save()
+			else:
+				reset_armed = true
+				reset_t = 3.0
+				_flash_toast("再按一次 R 清空存档")
 	if e is InputEventMouseButton and e.pressed:
 		var p := get_global_mouse_position()
 		if e.button_index == MOUSE_BUTTON_LEFT:
@@ -1090,6 +1160,24 @@ func _click(p: Vector2) -> void:
 					master_uid = h["uid"]
 					_play("click")
 					return
+				"vfilter":
+					vault_filter = int(h["v"])
+					vault_page = 0
+					_play("click")
+					return
+				"dfilter":
+					deck_filter = int(h["v"])
+					deck_page = 0
+					_play("click")
+					return
+				"vpage":
+					vault_page = maxi(0, vault_page + int(h["d"]))
+					_play("click")
+					return
+				"dpage":
+					deck_page = maxi(0, deck_page + int(h["d"]))
+					_play("click")
+					return
 
 func _right_click(p: Vector2) -> void:
 	for h in hot:
@@ -1103,6 +1191,109 @@ func _right_click(p: Vector2) -> void:
 var _dbg_dir := ""
 var _dbg_auto := false
 var _dbg_win := false
+
+# ================= 存档 =================
+const SAVE_PATH := "user://save.json"
+const SAVE_VER := 1
+
+func _save() -> void:
+	var wl: Array = []
+	for w in vault:
+		var rids: Array = []
+		for r in w.get("runes", []):
+			rids.append(int((r as Dictionary)["id"]))
+		wl.append({
+			"uid": int(w["uid"]), "n": str(w["n"]), "cat": str(w["cat"]),
+			"r": int(w["r"]), "dmg": int(w["dmg"]), "spd": float(w["spd"]),
+			"crit": int(w["crit"]), "runes": rids,
+		})
+	var dids: Array = []
+	for c in deck:
+		dids.append(int(c["id"]))
+	var rids2: Array = []
+	for k in 3:
+		var row: Array = []
+		for c in rings[k]:
+			row.append(-1 if c.is_empty() else int(c["id"]))
+		rids2.append(row)
+	var data := {
+		"v": SAVE_VER, "forges": forges, "best": best, "combo": combo,
+		"master": master_uid, "equipped": equipped.duplicate(),
+		"vault": wl, "deck": dids, "rings": rids2,
+	}
+	var f := FileAccess.open(SAVE_PATH, FileAccess.WRITE)
+	if f == null:
+		return
+	f.store_string(JSON.stringify(data))
+	f.close()
+
+func _load() -> bool:
+	if not FileAccess.file_exists(SAVE_PATH):
+		return false
+	var f := FileAccess.open(SAVE_PATH, FileAccess.READ)
+	if f == null:
+		return false
+	var txt := f.get_as_text()
+	f.close()
+	var d = JSON.parse_string(txt)
+	if typeof(d) != TYPE_DICTIONARY:
+		return false
+	if int(d.get("v", 0)) != SAVE_VER:
+		return false
+	var wl: Array = d.get("vault", [])
+	if wl.is_empty():
+		return false
+	vault.clear()
+	for w in wl:
+		var rs: Array = []
+		for rid in w.get("runes", []):
+			var rc := Cfg.deck_by_id(int(rid))
+			if not rc.is_empty():
+				rs.append(rc)
+		vault.append({
+			"uid": int(w["uid"]), "n": str(w["n"]), "cat": str(w["cat"]),
+			"r": int(w["r"]), "dmg": int(w["dmg"]), "spd": float(w["spd"]),
+			"crit": int(w["crit"]), "runes": rs,
+		})
+	deck.clear()
+	for cid in d.get("deck", []):
+		var cc := Cfg.deck_by_id(int(cid))
+		if not cc.is_empty():
+			deck.append(cc)
+	var save_rings: Array = d.get("rings", [])
+	for k in 3:
+		var n: int = Cfg.RING_COUNT[k]
+		rings[k] = []
+		var src: Array = save_rings[k] if k < save_rings.size() else []
+		for i in n:
+			var cid := -1
+			if i < src.size() and src[i] != null:
+				cid = int(src[i])
+			if cid >= 0:
+				var rc2 := Cfg.deck_by_id(cid)
+				rings[k].append(rc2 if not rc2.is_empty() else {})
+			else:
+				rings[k].append({})
+	master_uid = int(d.get("master", -1))
+	equipped.clear()
+	for e in d.get("equipped", []):
+		equipped.append(int(e))
+	forges = int(d.get("forges", 0))
+	best = int(d.get("best", 0))
+	combo = int(d.get("combo", 0))
+	return true
+
+func _reset_save() -> void:
+	var d := DirAccess.open("user://")
+	if d != null and d.file_exists("save.json"):
+		d.remove("save.json")
+	vault.clear()
+	deck.clear()
+	equipped.clear()
+	for k in 3:
+		rings[k].clear()
+	get_tree().reload_current_scene()
+
 
 func _dbg_boot() -> void:
 	var ua := OS.get_cmdline_user_args()
