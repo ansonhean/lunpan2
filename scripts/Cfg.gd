@@ -14,6 +14,8 @@ static var PAL := {
 	"gold":    Color("#C9962B"),
 	"gold_lt": Color("#E8BB4A"),
 	"gold_dk": Color("#8A6416"),
+	"gold_hi": Color("#EDA63A"),
+	"gold_hi_dk": Color("#B26E14"),
 	"red":     Color("#C0392B"),
 	"red_lt":  Color("#D9564A"),
 	"red_dk":  Color("#8E2A20"),
@@ -28,6 +30,8 @@ static var PAL := {
 # ---------- 三环：外金(16) 中红(8) 内蓝(4) ----------
 static var RING_COUNT := [16, 8, 4]
 static var RING_COL := ["gold", "red", "blue"]
+# 外环专用高级橙金（比 UI 的金更亮更暖）
+static var BAND_COL := ["gold_hi", "red", "blue"]
 
 static var RARITY := ["普通", "稀有", "史诗", "传说"]
 static var RARITY_EN := ["Common", "Rare", "Epic", "Legend"]

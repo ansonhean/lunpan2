@@ -191,9 +191,9 @@ func _bake_rings() -> Array:
 			if r > R_OUT1:
 				col = ink
 				if absf(r - (R_BEZ - 1.5)) < 0.9:
-					col = gold.darkened(0.3)
+					col = Cfg.PAL["gold_hi_dk"]
 				if absf(r - (R_OUT1 + 1.5)) < 0.9:
-					col = gold.lightened(0.12)
+					col = Cfg.PAL["gold_hi"]
 			elif r <= R_DISC:
 				col = Cfg.PAL["cream"]
 			base.set_pixel(x, y, col)
@@ -205,7 +205,7 @@ func _bake_rings() -> Array:
 	var out: Array = [ImageTexture.create_from_image(base)]
 	var rsz := int(R_OUT1 * 2.0 + 6.0)
 	var rc2 := rsz / 2.0
-	var spec := [[R_OUT0, R_OUT1, Cfg.PAL["gold"], 16, 4], [R_MID0, R_MID1, Cfg.PAL["red"], 8, 5], [R_IN0, R_IN1, Cfg.PAL["blue"], 4, 5]]
+	var spec := [[R_OUT0, R_OUT1, Cfg.PAL["gold_hi"], 16, 4], [R_MID0, R_MID1, Cfg.PAL["red"], 8, 5], [R_IN0, R_IN1, Cfg.PAL["blue"], 4, 5]]
 	for k in 3:
 		var lo: float = spec[k][0]
 		var hi: float = spec[k][1]
@@ -223,6 +223,9 @@ func _bake_rings() -> Array:
 					continue
 				var a := atan2(dx, -dy)
 				var col := band
+				var tp := clampf((r - lo) / maxf(hi - lo, 0.001), 0.0, 1.0)
+				var bev := 1.0 - absf(tp * 2.0 - 1.0)
+				col = col.lerp(col.lightened(0.22), bev * 0.55)
 				if (x % md == 0) and (y % md == 0):
 					col = col.darkened(0.14)
 				var f := fposmod(a / step, 1.0)
@@ -268,7 +271,7 @@ func _process(delta: float) -> void:
 				lock_flash[k] = 1.0
 				shake = maxf(shake, 1.6)
 				ptr_vel += -7.0 + 2.0 * float(k)
-				var rc: Color = Cfg.PAL[Cfg.RING_COL[k]]
+				var rc: Color = Cfg.PAL[Cfg.BAND_COL[k]]
 				var sp: Vector2 = Vector2(CX, CY) + Vector2(0, -1) * SLOT_R[k]
 				for i in 10:
 					var aa := randf() * TAU
@@ -393,7 +396,7 @@ func _draw_wheel() -> void:
 	for rk in 3:
 		var n: int = Cfg.RING_COUNT[rk]
 		var step := TAU / n
-		var rc: Color = Cfg.PAL[Cfg.RING_COL[rk]]
+		var rc: Color = Cfg.PAL[Cfg.BAND_COL[rk]]
 		var rot: float = float(angles[rk])
 		for i in n:
 			var a := (float(i) + 0.5) * step + rot
@@ -476,7 +479,7 @@ func _draw_spin_fx() -> void:
 		var s: float = speeds[k]
 		if s < 0.03:
 			continue
-		var rc: Color = Cfg.PAL[Cfg.RING_COL[k]].lightened(0.55)
+		var rc: Color = Cfg.PAL[Cfg.BAND_COL[k]].lightened(0.55)
 		rc.a = 0.10 + 0.46 * s
 		var rr: float = SLOT_R[k]
 		for j in 3:
@@ -487,7 +490,7 @@ func _draw_spin_fx() -> void:
 		var lf: float = lock_flash[k]
 		if lf <= 0.01:
 			continue
-		var rc2: Color = Cfg.PAL[Cfg.RING_COL[k]].lightened(0.6)
+		var rc2: Color = Cfg.PAL[Cfg.BAND_COL[k]].lightened(0.6)
 		rc2.a = lf * 0.85
 		draw_arc(c, SLOT_R[k], 0.0, TAU, 60, rc2, 1.5 + 3.5 * lf, true)
 		draw_arc(c, SLOT_R[k], 0.0, TAU, 60, Color(1.0, 0.95, 0.82, lf * 0.55), 0.8 + 1.4 * lf, true)
@@ -674,7 +677,7 @@ func _draw_deck() -> void:
 		var col: int = idx % 5
 		var row: int = idx / 5
 		var cr := Rect2(gx + col * (cw + 3.4), gy + row * (ch + 4.0), cw, ch)
-		var rc: Color = Cfg.PAL[Cfg.RING_COL[card["ring"]]]
+		var rc: Color = Cfg.PAL[Cfg.BAND_COL[card["ring"]]]
 		draw_rect(cr, Cfg.PAL["panel2"])
 		draw_rect(cr, rc.darkened(0.35), false, 1)
 		draw_rect(Rect2(cr.position, Vector2(cw, 2)), rc)
@@ -799,7 +802,7 @@ func _draw_reveal() -> void:
 		var card: Dictionary = last_hit_cards[i]
 		var x: float = r.position.x + 14 + i * 108
 		var y: float = fy + 6
-		var cc: Color = Cfg.PAL[Cfg.RING_COL[card["ring"]]]
+		var cc: Color = Cfg.PAL[Cfg.BAND_COL[card["ring"]]]
 		draw_rect(Rect2(x, y, 100, 40), Cfg.PAL["panel2"])
 		draw_rect(Rect2(x, y, 100, 40), cc.darkened(0.15), false, 1)
 		draw_rect(Rect2(x, y, 100, 2), cc)
@@ -875,7 +878,7 @@ func _draw_rune_marks(o: Vector2, runes: Array) -> void:
 		if i < runes.size():
 			var rd: Dictionary = runes[i]
 			var ri: int = int(rd["ring"])
-			var c: Color = Cfg.PAL[Cfg.RING_COL[ri]]
+			var c: Color = Cfg.PAL[Cfg.BAND_COL[ri]]
 			draw_circle(p, 5.0, c.darkened(0.62))
 			draw_arc(p, 4.8, 0.0, TAU, 18, c.darkened(0.15), 1.3, true)
 			var gm := Art.card_glyph(String(rd.get("g", "sword")))
